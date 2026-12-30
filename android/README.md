@@ -22,13 +22,15 @@ Native **Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityS
   - Tracks live editable input focus across apps to power **`Text Input` (`displayMode = "auto"`)** visibility (auto-hides on launcher or read-only views, reappears immediately when an editable text box gains focus).
   - Executes Unicode-safe (including CJK & emoji surrogate pairs) **Backspace** (tap + hold-repeat), **Enter** (`ACTION_IME_ENTER` on single-line inputs / `\n` on multi-line inputs), **Undo** (per-context text snapshot stack, or cancels active dictation), and **Voice Polish**.
 - **OpenLess Android Companion Intent Contract (`OpenLessAndroidBridge.kt`)**:
-  - Outgoing broadcasts to `com.openless.app`:
+  - Guarded by the signature-level permission `com.openless.dock.permission.DOCK_BRIDGE` so unrelated third-party apps cannot spoof dictation state or mutate dock settings.
+  - Outgoing broadcasts to `com.openless.app` (carrying monotonic `sessionId`):
     - `com.openless.app.action.DOCK_TOGGLE_DICTATION`
     - `com.openless.app.action.DOCK_START_DICTATION`
     - `com.openless.app.action.DOCK_STOP_DICTATION`
     - `com.openless.app.action.DOCK_CANCEL_DICTATION`
     - `com.openless.app.action.DOCK_VOICE_POLISH`
-  - Incoming dictation state broadcast (`com.openless.dock.action.OPENLESS_STATE_CHANGED`, extra `state` = `"idle" | "recording" | "processing"`).
+  - Incoming dictation state broadcast (`com.openless.dock.action.OPENLESS_STATE_CHANGED`, extras `state` = `"idle" | "recording" | "processing"` and optional `sessionId`).
+  - Debug CLI commands (`com.openless.dock.action.COMMAND`) are strictly `BuildConfig.DEBUG`-only and signature-permission guarded.
   - Works completely standalone even when OpenLess is not installed (Backspace / Enter / Undo / Live Sandbox / bilingual UI).
 
 ## Build & Unit Tests

@@ -243,3 +243,39 @@ class TextUndoStack(private val maxEntries: Int = 24) {
 
     fun clear() = history.clear()
 }
+
+/**
+ * Pure identity + revision guard preventing asynchronous Voice Polish completions from overwriting
+ * intervening edits or an unrelated newly-focused field/app.
+ */
+object PolishApplyGuard {
+    fun canApply(
+        snapshotEditorId: String,
+        liveEditorId: String,
+        snapshotText: String,
+        liveText: String,
+        snapshotRevision: Long,
+        liveRevision: Long,
+    ): Boolean =
+        snapshotEditorId.isNotEmpty() &&
+            snapshotEditorId == liveEditorId &&
+            snapshotRevision == liveRevision &&
+            snapshotText == liveText
+}
+
+/**
+ * Privacy boundary for the debug-only standalone DeepSeek test polish backend:
+ * never sends an unrelated app's entire unfocused/unselected private text to an external API.
+ */
+object RuntimePolishPolicy {
+    fun isAllowed(
+        isDebugBuild: Boolean,
+        targetPackage: String?,
+        ownPackage: String,
+        hasExplicitSelection: Boolean,
+    ): Boolean {
+        if (!isDebugBuild) return false
+        if (targetPackage == ownPackage) return true
+        return hasExplicitSelection
+    }
+}

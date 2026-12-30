@@ -9,21 +9,29 @@ import com.openless.dock.data.DeepSeekPolishClient
 import com.openless.dock.platform.DockOverlayService
 
 /**
- * CLI/IPC parity receiver for OpenLess Android state broadcasts and adb/automation verification:
- *   adb shell am broadcast -n com.openless.dock/.bridge.DockCommandReceiver \
- *       -a com.openless.dock.action.COMMAND --es cmd "collapse"
+ * Signature-permission-guarded receiver for:
+ * 1. Companion OpenLess Android dictation state broadcasts (OPENLESS_STATE_CHANGED).
+ * 2. Debug-only adb/automation parity commands (ACTION_COMMAND, strictly gated by BuildConfig.DEBUG).
  */
 class DockCommandReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         when (action) {
             OpenLessAndroidBridge.ACTION_STATE_CHANGED -> {
+                if (!BuildConfig.DEBUG && !OpenLessAndroidBridge.isOpenLessInstalled(context)) {
+                    return
+                }
                 val state = intent.getStringExtra(OpenLessAndroidBridge.EXTRA_STATE)
-                OpenLessAndroidBridge.onExternalStateUpdate(state)
-                DockOverlayService.requestRefresh(context)
+                val sessionId = intent.getLongExtra(OpenLessAndroidBridge.EXTRA_SESSION_ID, 0L)
+                if (OpenLessAndroidBridge.onExternalStateUpdate(state, sessionId)) {
+                    DockOverlayService.requestRefresh(context)
+                }
             }
 
             ACTION_COMMAND -> {
+                // CLI/test command broadcasts are strictly debug-only; release builds ignore them.
+                if (!BuildConfig.DEBUG) return
+
                 val cmd = intent.getStringExtra(EXTRA_CMD)?.trim()?.lowercase().orEmpty()
                 when (cmd) {
                     "show" -> {
@@ -86,17 +94,13 @@ class DockCommandReceiver : BroadcastReceiver() {
                     }
                     "set_runtime_polish_key" -> {
                         // Debug-only volatile memory test hook — never persisted or logged
-                        if (BuildConfig.DEBUG) {
-                            DeepSeekPolishClient.setRuntimeApiKey(intent.getStringExtra("apiKey"))
-                        }
+                        DeepSeekPolishClient.setRuntimeApiKey(intent.getStringExtra("apiKey"))
                     }
                     "clear_runtime_polish_key" -> {
                         DeepSeekPolishClient.clearRuntimeApiKey()
                     }
                     "dump_state" -> {
-                        if (BuildConfig.DEBUG) {
-                            DockOverlayService.requestDumpState(context)
-                        }
+                        DockOverlayService.requestDumpState(context)
                     }
                 }
             }

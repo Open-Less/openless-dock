@@ -117,6 +117,9 @@ class DockOverlayService : Service() {
             OpenLessAndroidBridge.dictationState.collectLatest { state ->
                 currentDictation = state
                 updatePulseAnimation()
+                if (state == DictationState.Processing) {
+                    scheduleStandaloneProcessingReset()
+                }
                 if (state != DictationState.Idle) {
                     wakeFromIdleDim()
                 } else {
@@ -168,6 +171,11 @@ class DockOverlayService : Service() {
         mainHandler.removeCallbacksAndMessages(null)
         snapAnimator?.cancel()
         pulseAnimator?.cancel()
+        if (!OpenLessAndroidBridge.isOpenLessInstalled(this) &&
+            OpenLessAndroidBridge.dictationState.value != DictationState.Idle
+        ) {
+            OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
+        }
         detachOverlay()
         serviceScope.cancel()
         super.onDestroy()
