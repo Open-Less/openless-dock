@@ -1,24 +1,45 @@
 # OpenLess Dock
 
-> A lightweight, zero-intrusion floating touch dock for [OpenLess](https://github.com/Open-Less/openless) on Windows tablets & 2-in-1s (`v0.1.0` · Windows 10/11 · ~110 KB native · GNU AGPL-3.0)
-
 **English** · [简体中文](README.zh-CN.md) · [Android](android/README.md) · [Spec](docs/SPEC.md) · [macOS Plan](macos/README.md) · [Contributing](CONTRIBUTING.md)
 
+Dictate, delete a typo, or press Enter on a Windows tablet, 2-in-1, or handheld PC without opening the touch keyboard. **OpenLess Dock** is a separate floating toolbar for [OpenLess](https://github.com/Open-Less/openless). OpenLess records, transcribes, and inserts your speech. Dock puts the controls at the edge of the screen.
+
+[Quick start](#quick-start) · [Buttons](#voice-trigger-modes--action-buttons) · [FAQ](#faq) · [Uninstall](#uninstall) · [OpenLess user guide](https://github.com/Open-Less/openless/blob/beta/USAGE.md)
+
+## Quick start
+
+Dock is available for **Windows 10 / 11** and **Android 8+ (API 26+, [`android/`](android/README.md))**. See the [platform roadmap](#platform-roadmap) for macOS and Linux.
+
+### 1. Set up OpenLess
+
+[Download OpenLess for Windows](https://github.com/Open-Less/openless/releases/latest) and follow the [first-time setup guide](https://github.com/Open-Less/openless/blob/beta/USAGE.md#first-time-setup) to grant microphone access and configure speech recognition. Leave OpenLess running. Skip this step if dictation already works or you only need Backspace and Enter.
+
+### 2. Install Dock
+
+Choose **Code → Download ZIP** in this repository. Extract the archive and open PowerShell in the folder containing both `install.ps1` and the `windows` folder. If you use Git, you can get the source with these commands instead.
+
+```powershell
+git clone https://github.com/Open-Less/openless-dock.git
+Set-Location openless-dock
+```
+
+With either method, run the following command from the repository root. The script builds Dock with Windows’ built-in `csc.exe`, starts it, and creates shortcuts for startup at sign-in and **OpenLess Dock Settings** on your desktop.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+### 3. Try dictation in Notepad
+
+1. Open Notepad and tap a blank line to place the cursor.
+2. Tap the microphone on the right edge of the screen, say “Meet at ten tomorrow,” then tap again to stop. Wait for the text to appear at the cursor.
+3. Tap **Backspace** to delete the last character and **Enter** to start a new line. In a chat app, Enter may send the message.
+
+Prefer push-to-talk? Tap `···` and choose **Voice Trigger → Hold to Talk**. Hold the microphone while speaking and release to transcribe. In this mode, drag `···` to move the dock.
+
+The native Windows toolbar keeps the cursor in your app as you tap or drag. Tap the chevron to collapse the dock to the screen edge, then tap the tab to expand it. Select **Text Input** in Settings to show the dock only when it detects a text field.
+
 ![OpenLess Dock live on a Windows 11 26H2 tablet desktop (right-edge dock + optional bottom toggle pill)](docs/assets/desktop-win11.png)
-
----
-
-## What It Solves
-
-[**OpenLess**](https://github.com/Open-Less/openless) ([openless.top](https://openless.top)) is an open-source AI voice input app. On keyboardless Windows tablets and 2-in-1s (**ROG Flow Z13**, **Surface Pro**, Windows handhelds), dictating is fast — until you need to **delete a typo (Backspace), submit (Enter), undo (Ctrl+Z / Cancel), or trigger the next utterance** without summoning Windows' half-screen touch keyboard.
-
-**OpenLess Dock** is a standalone ~**110 KB** native companion with **zero modification to OpenLess core**:
-
-- **Never steals focus**: Win32 `WS_EX_NOACTIVATE` + native `WM_POINTER` 0 ms touch channel + `SendInput` with touch press-and-hold right-click rings disabled — your caret never drops.
-- **Tap Toggle & Hold to Talk (zero drag conflict)**: In Hold-to-Talk mode, the Voice button is dedicated strictly to instant push-to-talk (never drags); in Tap-Toggle mode, every button including Voice supports dragging.
-- **Smart visibility**: Switch between **Always On** and **Text Input** (Windows UIA3 + Win32 caret detection hides on desktop/read-only web pages and pops up instantly in real text inputs).
-- **Dual-state edge dock**: Softly dims after 4 s idle, collapses into a flush `24×56dp` screen-edge ear, and re-anchors cleanly across landscape ↔ portrait rotations.
-- **Toggleable bottom taskbar pill (off by default)**: Quietly lives in the system tray out of the box; turn the optional bottom taskbar pill on or off anytime via tray menu, Settings, or CLI.
 
 ---
 
@@ -29,7 +50,7 @@
 | Mode | Trigger Behavior | Drag Behavior | Best For |
 | --- | --- | --- | --- |
 | **Tap Toggle (Default)** | Tap once to start, tap again to stop & transcribe | Voice and all other keys support drag-to-move | Long hands-free dictation |
-| **Hold to Talk** | Press Voice for instant `0 ms` recording; release to transcribe (`<180 ms` stray taps auto-cancel) | Voice is dedicated to hold-to-talk (never drags); drag Backspace / Enter / `···` handle to move | Fast chat replies |
+| **Hold to Talk** | Press Voice to start recording; release to transcribe (`<180 ms` stray taps auto-cancel) | Voice is dedicated to hold-to-talk (never drags); drag Backspace / Enter / `···` handle to move | Fast chat replies |
 
 ### Dock Action Buttons (Toggle Individually in Settings)
 
@@ -68,7 +89,7 @@ By default, OpenLess Dock anchors cleanly to the **system tray**, and the **bott
 - **3 ways to toggle the bottom taskbar pill On / Off**:
   1. **Tray / dock right-click menu**: check or uncheck **Taskbar Toggle Pill (Touch)**;
   2. **Settings panel**: toggle **Taskbar Toggle** live (runs zero background timers when off);
-  3. **CLI**: `OpenLessDock.exe --toggle-pill` / `--show-pill` / `--hide-pill`.
+  3. [CLI commands](#configuration--cli-verbs) include `--toggle-pill`, `--show-pill`, and `--hide-pill`.
 - **Direct system tray control**: left-click toggles dock visibility; double-click opens Settings (tablet users can drag the blue mic icon out of the `^` overflow tray onto the visible taskbar).
 
 ![OpenLess Dock Windows 11 optional bottom taskbar toggle pill active vs hidden](docs/assets/taskbar-toggle-en.png)
@@ -86,7 +107,7 @@ By default, OpenLess Dock anchors cleanly to the **system tray**, and the **bott
 
 ## Android Companion (`android/` · Verified on Android 14 API 34)
 
-Native **Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService`** companion sharing the exact `schemaVersion = 4` config contract, shadowless matte-graphite capsule, flush `24×56dp` edge ear, Hold-to-Talk zero-drag policy, `"Text Input"` auto-visibility (including Jetpack Compose virtual semantics trees), and OpenLess Intent bridge ([`android/README.md`](android/README.md)):
+Native **Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService`** companion sharing the exact `schemaVersion = 4` config contract, shadowless matte-graphite capsule, flush `24×56dp` edge ear, Hold-to-Talk zero-drag policy, `"Text Input"` auto-visibility (including Jetpack Compose virtual semantics trees), and signature-authenticated OpenLess Intent bridge ([`android/README.md`](android/README.md)):
 
 | Live Sandbox & Floating Dock | Flush `24×56dp` Edge Ear | Live Bilingual Settings (`EN`) |
 | :---: | :---: | :---: |
@@ -115,27 +136,14 @@ OpenLess Dock works out of the box with official [OpenLess](https://github.com/O
 
 ---
 
-## Install & Clean Uninstall
+## Uninstall
 
-### 3-Second Local Build & Install
-
-Compiles natively using Windows' built-in `csc.exe`:
+Choose **Quit OpenLess Dock** from the tray menu, then run these commands in PowerShell. They remove the Dock application, your settings, and both shortcuts. To keep your settings, back up `%LOCALAPPDATA%\OpenLessDock\config.json` first. OpenLess itself is unaffected.
 
 ```powershell
-git clone https://github.com/Open-Less/openless-dock.git
-cd openless-dock
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-Compiles `%LOCALAPPDATA%\OpenLessDock\OpenLessDock.exe`, creates current-user Startup + Desktop Settings shortcuts, migrates any legacy `OpenLessTouch` config, and launches immediately.
-
-### Clean Uninstall (Zero Registry Keys, Zero Changes to OpenLess)
-
-```powershell
-& "$env:LOCALAPPDATA\OpenLessDock\OpenLessDock.exe" --quit
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\OpenLessDock"
-Remove-Item -Force "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\OpenLessDock.lnk" -ErrorAction SilentlyContinue
-Remove-Item -Force "$env:USERPROFILE\Desktop\OpenLess Dock Settings.lnk" -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath "$env:LOCALAPPDATA\OpenLessDock" -Recurse -Force
+Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath("Startup")) "OpenLessDock.lnk") -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath("Desktop")) "OpenLess Dock Settings.lnk") -ErrorAction SilentlyContinue
 ```
 
 ---
@@ -145,16 +153,17 @@ Remove-Item -Force "$env:USERPROFILE\Desktop\OpenLess Dock Settings.lnk" -ErrorA
 Stored at `%LOCALAPPDATA%\OpenLessDock\config.json` (external edits hot-reload automatically):
 
 ```powershell
-OpenLessDock.exe              # Launch dock, or open Settings if already running
-OpenLessDock.exe --settings   # Open Settings panel
-OpenLessDock.exe --show       # Show floating dock
-OpenLessDock.exe --hide       # Hide floating dock
-OpenLessDock.exe --toggle       # Toggle dock visibility
-OpenLessDock.exe --toggle-pill  # Toggle optional bottom taskbar pill
-OpenLessDock.exe --collapse     # Collapse to flush screen-edge ear
-OpenLessDock.exe --expand       # Expand full dock
-OpenLessDock.exe --reload       # Hot-reload config.json
-OpenLessDock.exe --quit         # Exit cleanly
+$dock = "$env:LOCALAPPDATA\OpenLessDock\OpenLessDock.exe"
+& $dock                # Launch dock, or open Settings if already running
+& $dock --settings     # Open Settings panel
+& $dock --show         # Show floating dock
+& $dock --hide         # Hide floating dock
+& $dock --toggle       # Toggle dock visibility
+& $dock --toggle-pill  # Toggle optional bottom taskbar pill
+& $dock --collapse     # Collapse to flush screen-edge ear
+& $dock --expand       # Expand full dock
+& $dock --reload       # Hot-reload config.json
+& $dock --quit         # Exit cleanly
 ```
 
 Key fields (`schemaVersion: 4`): `language` (`auto` / `zh-CN` / `en`), `displayMode` (`always` / `auto`), `voiceTriggerMode` (`toggle` / `hold`), `orientation` (`vertical` / `horizontal`), `sizePreset` (`compact` / `medium` / `large`), `opacity`, `edgeSnap`, `idleDimEnabled`, `collapsed`, `showTaskbarToggle`.
@@ -166,7 +175,7 @@ Key fields (`schemaVersion: 4`): `language` (`auto` / `zh-CN` / `en`), `displayM
 | Platform | Directory | Status | Native Stack |
 | --- | --- | --- | --- |
 | **Windows 10 / 11** | [`windows/`](windows/) | **Ready (`v0.1.0`)** | Win32 `WS_EX_NOACTIVATE` + `WM_POINTER` + `SendInput` + COM UIA3 (built-in `csc.exe`, ~110 KB) |
-| **Android 8+ (API 26+)** | [`android/`](android/) | **Ready (Android 14 Verified)** | Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService` + OpenLess Intent bridge |
+| **Android 8+ (API 26+)** | [`android/`](android/) | **Ready (Android 14 Verified)** | Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService` + signature-authenticated OpenLess Intent bridge |
 | **macOS 14+** | [`macos/`](macos/README.md) | Planned | Swift + AppKit `NSPanel` (`.nonactivatingPanel`) + `NSStatusItem` + `CGEvent` + `AXUIElement` |
 | **Linux** | *(planned)* | Planned | Wayland `wlr-layer-shell` / X11 + OpenLess Fcitx5 / virtual input |
 
@@ -174,8 +183,9 @@ Key fields (`schemaVersion: 4`): `language` (`auto` / `zh-CN` / `en`), `displayM
 
 ## FAQ
 
-- **Elevated (Administrator / UAC) windows**: Windows UIPI prevents standard-privilege overlays from injecting keys into elevated windows. All regular apps (browsers, chat apps, VS Code, Office, OpenLess) work seamlessly.
-- **Zero interference with OpenLess's official capsule**: Runs strictly as a separate process (`OpenLessDock.exe`) and never modifies OpenLess files.
+- **Where did the dock go?** Tap the small tab at the screen edge to expand it. If hidden, click the Dock tray icon. In **Text Input** mode, tap inside Notepad or open **OpenLess Dock Settings** from the desktop and select **Always On**.
+- **Backspace and Enter work but dictation does not?** Those keys work independently. Start OpenLess, check [microphone access and speech recognition](https://github.com/Open-Less/openless/blob/beta/USAGE.md#first-time-setup), and try again in Notepad.
+- **Keys fail in just one app?** Windows blocks a standard Dock process from sending keys to an app running as administrator. Test in a normal Notepad window first.
 
 ## License
 
