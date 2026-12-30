@@ -6,17 +6,22 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 /**
- * Ephemeral in-memory DeepSeek Chat Completions text-polish client used for live verification of
+ * Ephemeral in-memory DeepSeek Chat Completions text-polish client used for debug verification of
  * the Voice Polish action when OpenLess Android's companion bridge is not installed.
  *
- * SECURITY: API keys are held ONLY in volatile process memory and are NEVER written to disk,
- * SharedPreferences, logs, or source files.
+ * SECURITY:
+ * - API keys are held ONLY in volatile process memory and NEVER written to disk or logs.
+ * - Endpoint URLs are strictly allowlisted to HTTPS on api.deepseek.com before sending Authorization.
+ * - Incomplete/truncated completions (finish_reason != "stop") are rejected so user text is never
+ *   replaced with cut-off output.
  */
 object DeepSeekPolishClient {
     private const val DEFAULT_ENDPOINT = "https://api.deepseek.com/chat/completions"
     private const val DEFAULT_MODEL = "deepseek-chat"
+    private val ALLOWED_HOSTS = setOf("api.deepseek.com")
 
     @Volatile
     private var runtimeApiKey: String? = null
@@ -29,6 +34,18 @@ object DeepSeekPolishClient {
 
     fun clearRuntimeApiKey() {
         runtimeApiKey = null
+    }
+
+    fun validateEndpoint(endpoint: String): URL {
+        val url = URL(endpoint)
+        if (!url.protocol.equals("https", ignoreCase = true)) {
+            throw IllegalArgumentException("Polish endpoint must use HTTPS")
+        }
+        val host = url.host?.lowercase(Locale.ROOT).orEmpty()
+        if (host !in ALLOWED_HOSTS) {
+            throw IllegalArgumentException("Polish endpoint host '$host' is not allowlisted")
+        }
+        return url
     }
 
     fun buildRequestPayload(rawText: String, model: String = DEFAULT_MODEL): String {
@@ -60,7 +77,12 @@ object DeepSeekPolishClient {
         if (choices.length() == 0) {
             throw IllegalStateException("Empty choices array in response")
         }
-        val msg = choices.getJSONObject(0).optJSONObject("message")
+        val firstChoice = choices.getJSONObject(0)
+        val finishReason = firstChoice.optString("finish_reason", "").trim()
+        if (finishReason.isNotEmpty() && !finishReason.equals("stop", ignoreCase = true)) {
+            throw IllegalStateException("Incomplete polish response: finish_reason=$finishReason")
+        }
+        val msg = firstChoice.optJSONObject("message")
             ?: throw IllegalStateException("Missing message object in choice")
         val content = msg.optString("content", "").trim()
         if (content.isEmpty()) {
@@ -85,8 +107,10 @@ object DeepSeekPolishClient {
         }
 
         return runCatching {
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            val validatedUrl = validateEndpoint(endpoint)
+            val conn = (validatedUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 doOutput = true

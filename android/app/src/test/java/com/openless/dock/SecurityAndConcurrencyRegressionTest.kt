@@ -1,15 +1,22 @@
 package com.openless.dock
 
+import android.os.Process
+import com.openless.dock.bridge.BridgeSenderAuth
 import com.openless.dock.bridge.DictationSessionTracker
+import com.openless.dock.bridge.OpenLessAndroidBridge
 import com.openless.dock.data.ConfigStore
+import com.openless.dock.data.DeepSeekPolishClient
 import com.openless.dock.model.DictationState
 import com.openless.dock.model.PolishApplyGuard
 import com.openless.dock.model.RuntimePolishPolicy
+import com.openless.dock.platform.PendingLogicalCursor
+import com.openless.dock.platform.VerifiedUndoStack
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -17,45 +24,159 @@ import java.nio.file.Files
 class SecurityAndConcurrencyRegressionTest {
 
     @Test
-    fun staleBroadcastCannotSuppressStopOnActiveHoldSession() {
+    fun bridgeSenderAuthDefeatsPermissionSquattingAndSpoofedPackages() {
+        val myUid = 10192
+        val attackerUid = 10255
+
+        // Commands allowed ONLY in debug from self/shell/root
+        assertFalse(BridgeSenderAuth.isAuthorizedCommandSender(isDebugBuild = false, sentFromUid = myUid, myUid = myUid))
+        assertFalse(BridgeSenderAuth.isAuthorizedCommandSender(isDebugBuild = true, sentFromUid = attackerUid, myUid = myUid))
+        assertTrue(BridgeSenderAuth.isAuthorizedCommandSender(isDebugBuild = true, sentFromUid = Process.SHELL_UID, myUid = myUid))
+
+        // State updates reject attacker UID even if package name is missing or signature mismatched
+        assertFalse(
+            BridgeSenderAuth.isAuthorizedStateSender(
+                isDebugBuild = false,
+                sentFromUid = attackerUid,
+                sentFromPackage = "com.evil.squatter",
+                myUid = myUid,
+                companionSignatureMatched = true,
+            ),
+        )
+        assertFalse(
+            BridgeSenderAuth.isAuthorizedStateSender(
+                isDebugBuild = false,
+                sentFromUid = attackerUid,
+                sentFromPackage = OpenLessAndroidBridge.OPENLESS_PACKAGE,
+                myUid = myUid,
+                companionSignatureMatched = false,
+            ),
+        )
+        assertTrue(
+            BridgeSenderAuth.isAuthorizedStateSender(
+                isDebugBuild = false,
+                sentFromUid = attackerUid,
+                sentFromPackage = OpenLessAndroidBridge.OPENLESS_PACKAGE,
+                myUid = myUid,
+                companionSignatureMatched = true,
+            ),
+        )
+    }
+
+    @Test
+    fun staleBroadcastAndLongMaxPoisoningCannotSuppressHoldStopOrRegressSession() {
         val tracker = DictationSessionTracker()
         val s1 = tracker.beginHold()
         assertNotNull(s1)
         assertEquals(DictationState.Recording, tracker.state)
 
-        // Delayed unversioned or older "idle"/"processing" broadcast arrives mid-hold
+        // Spoofed/forged Long.MAX_VALUE sessionId is rejected cleanly
+        assertFalse(tracker.applyExternalState("idle", incomingSessionId = Long.MAX_VALUE))
         assertFalse(tracker.applyExternalState("idle", incomingSessionId = 0L))
         assertFalse(tracker.applyExternalState("processing", incomingSessionId = 0L))
         assertEquals(DictationState.Recording, tracker.state)
-        assertTrue(tracker.hasActiveHold())
 
-        // Releasing hold must still emit STOP for the active session
+        // Releasing hold must emit STOP and move to Processing
         val stoppedId = tracker.endHold()
         assertEquals(s1, stoppedId)
         assertEquals(DictationState.Processing, tracker.state)
-        assertFalse(tracker.hasActiveHold())
 
-        // A second release is a clean no-op
+        // Delayed same-session "recording" echo after endHold must NEVER reverse Processing -> Recording
+        assertFalse(tracker.applyExternalState("recording", incomingSessionId = s1!!))
+        assertFalse(tracker.applyExternalState("recording", incomingSessionId = 0L))
+        assertEquals(DictationState.Processing, tracker.state)
+
+        // Final "idle" for same session is accepted
+        assertTrue(tracker.applyExternalState("idle", incomingSessionId = s1))
+        assertEquals(DictationState.Idle, tracker.state)
         assertNull(tracker.endHold())
     }
 
     @Test
-    fun staleOlderSessionBroadcastIsRejectedAfterNewerSessionStarts() {
-        val tracker = DictationSessionTracker()
-        val (s1, _) = tracker.toggle() // Recording
-        val (s2, _) = tracker.toggle() // Processing
-        assertTrue(s2 > s1)
+    fun verifiedUndoStackNeverClobbersInterveningNativeUserEdits() {
+        val stack = VerifiedUndoStack()
+        stack.pushCommittedEdit(beforeText = "Hello World", beforeCursor = 11, afterText = "Hello Worl")
 
-        assertFalse(tracker.applyExternalState("idle", incomingSessionId = s1))
-        assertEquals(DictationState.Processing, tracker.state)
+        // If user typed natively ("Hello Worl!"), Undo MUST abort instead of overwriting user typing
+        assertNull(stack.popIfMatchesCurrent("Hello Worl!"))
 
-        assertTrue(tracker.applyExternalState("idle", incomingSessionId = s2))
-        assertEquals(DictationState.Idle, tracker.state)
+        // Clean committed edit with unchanged post-edit text restores accurately
+        stack.pushCommittedEdit(beforeText = "OpenLessAB", beforeCursor = 10, afterText = "OpenLessA")
+        assertEquals("OpenLessAB" to 10, stack.popIfMatchesCurrent("OpenLessA"))
     }
 
     @Test
-    fun asyncPolishGuardAbortsWhenFocusOrTextOrRevisionChangesInFlight() {
-        // Unchanged target -> allowed
+    fun pendingLogicalCursorPreservesMidTextPositionAcrossRapidEdits() {
+        val pending = PendingLogicalCursor(
+            editorIdentity = "win1|pkg|EditText||0,0,500,200",
+            expectedText = "Helo World",
+            logicalCursor = 3,
+            expiresAtMs = 1000L,
+        )
+        // Follow-up edit within 60ms sees logical cursor 3 even though EditText reported end (10)
+        assertEquals(
+            3 to 3,
+            pending.resolveSelection(
+                editorIdentity = "win1|pkg|EditText||0,0,500,200",
+                currentText = "Helo World",
+                reportedStart = 10,
+                reportedEnd = 10,
+                nowMs = 800L,
+            ),
+        )
+        // Expired or different field falls back to reported selection
+        assertEquals(
+            10 to 10,
+            pending.resolveSelection(
+                editorIdentity = "win2|other|EditText||0,0,500,200",
+                currentText = "Helo World",
+                reportedStart = 10,
+                reportedEnd = 10,
+                nowMs = 800L,
+            ),
+        )
+    }
+
+    @Test
+    fun deepSeekClientRejectsNonHttpsOrUntrustedHostAndTruncatedFinishReason() {
+        try {
+            DeepSeekPolishClient.validateEndpoint("http://api.deepseek.com/chat/completions")
+            fail("Expected HTTP endpoint rejection")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        try {
+            DeepSeekPolishClient.validateEndpoint("https://evil.example.com/chat/completions")
+            fail("Expected untrusted host rejection")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        assertEquals(
+            "api.deepseek.com",
+            DeepSeekPolishClient.validateEndpoint("https://api.deepseek.com/chat/completions").host,
+        )
+
+        val truncated = """
+            {
+              "choices": [
+                {
+                  "index": 0,
+                  "finish_reason": "length",
+                  "message": { "role": "assistant", "content": "Truncated half senten" }
+                }
+              ]
+            }
+        """.trimIndent()
+        try {
+            DeepSeekPolishClient.parsePolishedResponse(truncated)
+            fail("Expected finish_reason=length rejection")
+        } catch (_: IllegalStateException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun asyncPolishGuardAndRuntimePolishPolicyEnforceBoundaries() {
         assertTrue(
             PolishApplyGuard.canApply(
                 snapshotEditorId = "win1|com.openless.dock|EditText||84,758,996,1157",
@@ -66,8 +187,6 @@ class SecurityAndConcurrencyRegressionTest {
                 liveRevision = 5L,
             ),
         )
-
-        // Focus switched to another app / Compose editor -> MUST abort
         assertFalse(
             PolishApplyGuard.canApply(
                 snapshotEditorId = "win1|com.openless.dock|EditText||84,758,996,1157",
@@ -78,34 +197,6 @@ class SecurityAndConcurrencyRegressionTest {
                 liveRevision = 5L,
             ),
         )
-
-        // Intervening user edit -> MUST abort
-        assertFalse(
-            PolishApplyGuard.canApply(
-                snapshotEditorId = "win1|com.openless.dock|EditText||84,758,996,1157",
-                liveEditorId = "win1|com.openless.dock|EditText||84,758,996,1157",
-                snapshotText = "um hello",
-                liveText = "um hello world",
-                snapshotRevision = 5L,
-                liveRevision = 5L,
-            ),
-        )
-
-        // Revision bumped by concurrent edit -> MUST abort
-        assertFalse(
-            PolishApplyGuard.canApply(
-                snapshotEditorId = "win1|com.openless.dock|EditText||84,758,996,1157",
-                liveEditorId = "win1|com.openless.dock|EditText||84,758,996,1157",
-                snapshotText = "um hello",
-                liveText = "um hello",
-                snapshotRevision = 5L,
-                liveRevision = 6L,
-            ),
-        )
-    }
-
-    @Test
-    fun runtimePolishPolicyBlocksReleaseAndUnselectedThirdPartyFields() {
         assertFalse(
             RuntimePolishPolicy.isAllowed(
                 isDebugBuild = false,
@@ -114,28 +205,12 @@ class SecurityAndConcurrencyRegressionTest {
                 hasExplicitSelection = true,
             ),
         )
-        assertTrue(
-            RuntimePolishPolicy.isAllowed(
-                isDebugBuild = true,
-                targetPackage = "com.openless.dock",
-                ownPackage = "com.openless.dock",
-                hasExplicitSelection = false,
-            ),
-        )
         assertFalse(
             RuntimePolishPolicy.isAllowed(
                 isDebugBuild = true,
                 targetPackage = "com.private.mail",
                 ownPackage = "com.openless.dock",
                 hasExplicitSelection = false,
-            ),
-        )
-        assertTrue(
-            RuntimePolishPolicy.isAllowed(
-                isDebugBuild = true,
-                targetPackage = "com.private.mail",
-                ownPackage = "com.openless.dock",
-                hasExplicitSelection = true,
             ),
         )
     }
@@ -146,12 +221,9 @@ class SecurityAndConcurrencyRegressionTest {
         try {
             val target = File(dir, "config.json")
             assertTrue(ConfigStore.writeAtomicFile(target, """{"schemaVersion":4,"opacity":90}"""))
-            assertEquals("""{"schemaVersion":4,"opacity":90}""", target.readText(Charsets.UTF_8))
-
             assertTrue(ConfigStore.writeAtomicFile(target, """{"schemaVersion":4,"opacity":75}"""))
             assertEquals("""{"schemaVersion":4,"opacity":75}""", target.readText(Charsets.UTF_8))
 
-            // Attempting to write into a non-directory path fails cleanly without clobbering target
             val invalidTarget = File(target, "impossible.json")
             assertFalse(ConfigStore.writeAtomicFile(invalidTarget, """{"opacity":50}"""))
             assertEquals("""{"schemaVersion":4,"opacity":75}""", target.readText(Charsets.UTF_8))

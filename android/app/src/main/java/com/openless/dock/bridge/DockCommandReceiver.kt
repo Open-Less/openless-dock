@@ -3,22 +3,69 @@ package com.openless.dock.bridge
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Process
 import com.openless.dock.BuildConfig
 import com.openless.dock.data.ConfigStore
 import com.openless.dock.data.DeepSeekPolishClient
 import com.openless.dock.platform.DockOverlayService
 
 /**
- * Signature-permission-guarded receiver for:
- * 1. Companion OpenLess Android dictation state broadcasts (OPENLESS_STATE_CHANGED).
- * 2. Debug-only adb/automation parity commands (ACTION_COMMAND, strictly gated by BuildConfig.DEBUG).
+ * Pure sender-authentication policy independent of self-defined manifest permissions (immune to
+ * first-definer-wins permission squatting).
+ */
+object BridgeSenderAuth {
+    fun isAuthorizedCommandSender(
+        isDebugBuild: Boolean,
+        sentFromUid: Int,
+        myUid: Int,
+    ): Boolean {
+        if (!isDebugBuild) return false
+        return sentFromUid == myUid || sentFromUid == Process.SHELL_UID || sentFromUid == Process.ROOT_UID
+    }
+
+    fun isAuthorizedStateSender(
+        isDebugBuild: Boolean,
+        sentFromUid: Int,
+        sentFromPackage: String?,
+        myUid: Int,
+        companionSignatureMatched: Boolean,
+    ): Boolean {
+        if (sentFromUid == myUid) return true
+        if (isDebugBuild && (sentFromUid == Process.SHELL_UID || sentFromUid == Process.ROOT_UID)) {
+            return true
+        }
+        return companionSignatureMatched && sentFromPackage == OpenLessAndroidBridge.OPENLESS_PACKAGE
+    }
+}
+
+/**
+ * Authenticated broadcast receiver verifying kernel-reported sender UID/package & signing
+ * certificates (API 34+ getSentFromUid/getSentFromPackage + PackageManager.checkSignatures) in
+ * addition to the manifest signature permission, defeating permission-squatting attacks.
  */
 class DockCommandReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
+
+        val myUid = Process.myUid()
+        val (senderUid, senderPkg) = resolveVerifiedSender()
+        val companionMatched = OpenLessAndroidBridge.isVerifiedCompanionInstalled(context)
+
         when (action) {
             OpenLessAndroidBridge.ACTION_STATE_CHANGED -> {
-                if (!BuildConfig.DEBUG && !OpenLessAndroidBridge.isOpenLessInstalled(context)) {
+                if (senderUid < 0) {
+                    // Pre-API 34 lacks kernel getSentFromUid; reject unless verified same-signature companion exists
+                    if (!companionMatched) return
+                } else if (!BridgeSenderAuth.isAuthorizedStateSender(
+                        isDebugBuild = BuildConfig.DEBUG,
+                        sentFromUid = senderUid,
+                        sentFromPackage = senderPkg,
+                        myUid = myUid,
+                        companionSignatureMatched = companionMatched,
+                    )
+                ) {
                     return
                 }
                 val state = intent.getStringExtra(OpenLessAndroidBridge.EXTRA_STATE)
@@ -29,8 +76,19 @@ class DockCommandReceiver : BroadcastReceiver() {
             }
 
             ACTION_COMMAND -> {
-                // CLI/test command broadcasts are strictly debug-only; release builds ignore them.
                 if (!BuildConfig.DEBUG) return
+                if (senderUid >= 0 && !BridgeSenderAuth.isAuthorizedCommandSender(
+                        isDebugBuild = BuildConfig.DEBUG,
+                        sentFromUid = senderUid,
+                        myUid = myUid,
+                    )
+                ) {
+                    return
+                }
+                // On pre-API 34 debug builds without getSentFromUid, ensure signature permission wasn't squatted
+                if (senderUid < 0 && !isBridgePermissionSignatureOwned(context)) {
+                    return
+                }
 
                 val cmd = intent.getStringExtra(EXTRA_CMD)?.trim()?.lowercase().orEmpty()
                 when (cmd) {
@@ -106,6 +164,24 @@ class DockCommandReceiver : BroadcastReceiver() {
             }
         }
     }
+
+    private fun resolveVerifiedSender(): Pair<Int, String?> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return runCatching { sentFromUid to sentFromPackage }.getOrElse { -1 to null }
+        }
+        return -1 to null
+    }
+
+    private fun isBridgePermissionSignatureOwned(context: Context): Boolean = runCatching {
+        val info = context.packageManager.getPermissionInfo(
+            OpenLessAndroidBridge.PERMISSION_DOCK_BRIDGE,
+            0,
+        )
+        @Suppress("DEPRECATION")
+        val baseProtection = info.protectionLevel and android.content.pm.PermissionInfo.PROTECTION_MASK_BASE
+        info.packageName == context.packageName &&
+            baseProtection == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE
+    }.getOrDefault(false)
 
     companion object {
         const val ACTION_COMMAND = "com.openless.dock.action.COMMAND"

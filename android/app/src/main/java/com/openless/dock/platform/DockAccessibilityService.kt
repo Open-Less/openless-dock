@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -15,7 +16,6 @@ import com.openless.dock.data.DeepSeekPolishClient
 import com.openless.dock.model.PolishApplyGuard
 import com.openless.dock.model.RuntimePolishPolicy
 import com.openless.dock.model.TextEditLogic
-import com.openless.dock.model.TextUndoStack
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,21 +25,86 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
+ * Undo entry bound strictly to the exact post-edit text produced by OpenLess Dock so Undo can
+ * never clobber intervening native typing or unrelated fields.
+ */
+data class VerifiedUndoEntry(
+    val beforeText: String,
+    val beforeCursor: Int,
+    val expectedAfterText: String,
+)
+
+class VerifiedUndoStack(private val maxEntries: Int = 24) {
+    private val history = ArrayDeque<VerifiedUndoEntry>()
+
+    fun pushCommittedEdit(beforeText: String, beforeCursor: Int, afterText: String) {
+        if (beforeText == afterText) return
+        if (history.size >= maxEntries) history.removeFirst()
+        history.addLast(VerifiedUndoEntry(beforeText, beforeCursor, afterText))
+    }
+
+    /**
+     * Returns the previous snapshot ONLY if [currentText] exactly matches the top committed edit's
+     * resulting text. Any intervening native edit invalidates stale entries instead of clobbering.
+     */
+    fun popIfMatchesCurrent(currentText: String): Pair<String, Int>? {
+        val top = history.lastOrNull() ?: return null
+        if (top.expectedAfterText != currentText) {
+            history.clear()
+            return null
+        }
+        history.removeLast()
+        return top.beforeText to top.beforeCursor
+    }
+
+    fun clear() = history.clear()
+}
+
+/**
+ * Pure logical cursor carry-over for rapid mid-text edits that arrive within the 60ms Compose
+ * deferred selection restoration window.
+ */
+data class PendingLogicalCursor(
+    val editorIdentity: String,
+    val expectedText: String,
+    val logicalCursor: Int,
+    val expiresAtMs: Long,
+) {
+    fun resolveSelection(
+        editorIdentity: String,
+        currentText: String,
+        reportedStart: Int,
+        reportedEnd: Int,
+        nowMs: Long,
+    ): Pair<Int, Int> {
+        if (nowMs <= expiresAtMs &&
+            this.editorIdentity == editorIdentity &&
+            this.expectedText == currentText
+        ) {
+            return logicalCursor to logicalCursor
+        }
+        return reportedStart to reportedEnd
+    }
+}
+
+/**
  * Zero-focus-steal input bridge for Android:
- * - Tracks live editable text focus across all apps (including Jetpack Compose / Flutter virtual
- *   semantics trees) to drive displayMode == "auto" (Text Input only).
- * - Performs Unicode-safe Backspace, Enter, per-editor-scoped Undo snapshot restore, and guarded
- *   AI/OpenLess Voice Polish directly on the focused AccessibilityNodeInfo without stealing focus.
+ * - Tracks live editable focus ONLY in focused/active windows (including Jetpack Compose virtual
+ *   semantics trees via bounded BFS) to drive displayMode == "auto".
+ * - Performs Unicode-safe Backspace, Enter, verified post-commit Undo, and operation-scoped
+ *   guarded Voice Polish without stealing input focus.
  */
 class DockAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val polishExecutor = Executors.newSingleThreadExecutor()
-    private val undoStack = TextUndoStack(maxEntries = 24)
+    private val undoStack = VerifiedUndoStack(maxEntries = 24)
     private val editRevision = AtomicLong(0L)
+    private val activePolishOpId = AtomicLong(0L)
 
     private var lastEditorIdentity: String? = null
     private var pendingSelectionRunnable: Runnable? = null
+    private var pendingLogicalCursor: PendingLogicalCursor? = null
     private val debouncedRefreshRunnable = Runnable { refreshFocusState() }
 
     override fun onServiceConnected() {
@@ -79,8 +144,11 @@ class DockAccessibilityService : AccessibilityService() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        activePolishOpId.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
         pendingSelectionRunnable = null
+        pendingLogicalCursor = null
+        undoStack.clear()
         _isRunning.value = false
         _hasEditableInputFocus.value = false
         _focusedPackage.value = null
@@ -96,13 +164,11 @@ class DockAccessibilityService : AccessibilityService() {
         val identity = node?.let { buildEditorIdentity(it) }
         if (identity != lastEditorIdentity) {
             cancelPendingSelection()
+            pendingLogicalCursor = null
+            // Always clear undo snapshots on focus switch AND focus loss (prevents leaking sensitive text)
+            undoStack.clear()
             editRevision.incrementAndGet()
-            if (identity != null) {
-                undoStack.clear()
-                lastEditorIdentity = identity
-            } else {
-                lastEditorIdentity = null
-            }
+            lastEditorIdentity = identity
         }
         val changed = _hasEditableInputFocus.value != hasFocus || _focusedPackage.value != pkg
         _hasEditableInputFocus.value = hasFocus
@@ -128,17 +194,19 @@ class DockAccessibilityService : AccessibilityService() {
             findFocusedEditableInTree(activeRoot)?.let { return it }
         }
 
-        // 3. Scan interactive application windows (prioritizing focused application window)
+        // 3. Scan ONLY focused or active application windows — never mutate inactive background windows
         val winList = runCatching { windows }.getOrNull().orEmpty()
-        val prioritized = winList.sortedByDescending { win ->
-            (if (win.isFocused) 4 else 0) +
-                (if (win.isActive) 2 else 0) +
-                (if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) 1 else 0)
-        }
-        for (win in prioritized) {
-            if (win.type == AccessibilityWindowInfo.TYPE_SYSTEM ||
-                win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
-            ) continue
+        val eligible = winList
+            .filter { win ->
+                (win.isFocused || win.isActive) &&
+                    win.type != AccessibilityWindowInfo.TYPE_SYSTEM &&
+                    win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            }
+            .sortedByDescending { win ->
+                (if (win.isFocused) 4 else 0) + (if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) 1 else 0)
+            }
+
+        for (win in eligible) {
             val root = runCatching { win.root }.getOrNull() ?: continue
             val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
             if (focused != null && isEditableTarget(focused)) {
@@ -150,22 +218,23 @@ class DockAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Bounded BFS across virtual accessibility trees (Jetpack Compose OutlinedTextField / BasicTextField,
-     * Flutter, custom editors) where Android's native View FOCUS_INPUT resolves only to the host view
-     * rather than the focused editable semantics node.
+     * Strictly bounded BFS across virtual accessibility trees (Compose / Flutter) capping both
+     * visited nodes and enqueued children so huge view hierarchies cannot cause memory/CPU spikes.
      */
     private fun findFocusedEditableInTree(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.addLast(root)
         var visited = 0
-        while (queue.isNotEmpty() && visited < 280) {
+        while (queue.isNotEmpty() && visited < MAX_BFS_VISITED) {
             val node = queue.removeFirst()
             visited++
             if (node.isFocused && isEditableTarget(node)) {
                 return node
             }
-            val childCount = node.childCount
-            for (i in 0 until childCount) {
+            val remainingCapacity = MAX_BFS_QUEUE - queue.size
+            if (remainingCapacity <= 0) continue
+            val limit = min(min(node.childCount, MAX_BFS_CHILDREN_PER_NODE), remainingCapacity)
+            for (i in 0 until limit) {
                 val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
                 queue.addLast(child)
             }
@@ -188,11 +257,6 @@ class DockAccessibilityService : AccessibilityService() {
         return node.text?.toString().orEmpty()
     }
 
-    /**
-     * Builds a fine-grained editor identity combining windowId, package, resource/class, and
-     * screen bounds so distinct Compose fields or repeated list editors in the same app never
-     * cross-contaminate Undo history or async polish completions.
-     */
     private fun buildEditorIdentity(node: AccessibilityNodeInfo): String {
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
@@ -209,9 +273,31 @@ class DockAccessibilityService : AccessibilityService() {
         val identity = buildEditorIdentity(node)
         if (lastEditorIdentity != identity) {
             undoStack.clear()
+            pendingLogicalCursor = null
             lastEditorIdentity = identity
         }
         return identity
+    }
+
+    private fun resolveEffectiveSelection(
+        editorId: String,
+        currentText: String,
+        node: AccessibilityNodeInfo,
+    ): Pair<Int, Int> {
+        val pending = pendingLogicalCursor
+        if (pending != null) {
+            val resolved = pending.resolveSelection(
+                editorIdentity = editorId,
+                currentText = currentText,
+                reportedStart = node.textSelectionStart,
+                reportedEnd = node.textSelectionEnd,
+                nowMs = SystemClock.uptimeMillis(),
+            )
+            if (resolved.first == pending.logicalCursor && resolved.second == pending.logicalCursor) {
+                return resolved
+            }
+        }
+        return node.textSelectionStart to node.textSelectionEnd
     }
 
     private fun cancelPendingSelection() {
@@ -226,6 +312,7 @@ class DockAccessibilityService : AccessibilityService() {
         cursorIndex: Int,
     ): Boolean {
         cancelPendingSelection()
+        pendingLogicalCursor = null
         val revision = editRevision.incrementAndGet()
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -235,11 +322,15 @@ class DockAccessibilityService : AccessibilityService() {
         }.getOrDefault(false)
         if (ok) {
             val safeCursor = cursorIndex.coerceIn(0, text.length)
-            // ACTION_SET_TEXT already places the caret at text.length in both EditText and
-            // Jetpack Compose BasicTextField. Sending ACTION_SET_SELECTION synchronously in the
-            // same frame on Compose can capture the pre-recomposition TextFieldValue and revert
-            // the edit, so mid-text cursor positioning is deferred cleanly and revision-guarded.
             if (safeCursor < text.length) {
+                // Record logical cursor so any rapid follow-up edit within 60ms uses the true
+                // logical caret rather than the temporary end-of-text caret left by ACTION_SET_TEXT.
+                pendingLogicalCursor = PendingLogicalCursor(
+                    editorIdentity = editorIdentity,
+                    expectedText = text,
+                    logicalCursor = safeCursor,
+                    expiresAtMs = SystemClock.uptimeMillis() + 250L,
+                )
                 val task = Runnable {
                     pendingSelectionRunnable = null
                     if (activeInstance !== this@DockAccessibilityService) return@Runnable
@@ -252,6 +343,7 @@ class DockAccessibilityService : AccessibilityService() {
                         putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, safeCursor)
                     }
                     runCatching { liveNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
+                    pendingLogicalCursor = null
                 }
                 pendingSelectionRunnable = task
                 mainHandler.postDelayed(task, 60L)
@@ -264,13 +356,14 @@ class DockAccessibilityService : AccessibilityService() {
         val node = findFocusedEditableNode() ?: return false
         val editorId = syncUndoContext(node)
         val currentText = readNodeText(node)
-        val selStart = node.textSelectionStart
-        val selEnd = node.textSelectionEnd
+        val (selStart, selEnd) = resolveEffectiveSelection(editorId, currentText, node)
         val result = TextEditLogic.applyBackspace(currentText, selStart, selEnd)
         if (!result.changed) return true
         val preCursor = if (selEnd in 0..currentText.length) selEnd else currentText.length
-        undoStack.pushSnapshot(currentText, preCursor)
         val ok = applyTextAndCursor(node, editorId, result.text, result.cursorIndex)
+        if (ok) {
+            undoStack.pushCommittedEdit(currentText, preCursor, result.text)
+        }
         Log.i(TAG, "A11Y_ACTION backspace ok=$ok len=${currentText.length}->${result.text.length}")
         return ok
     }
@@ -279,14 +372,9 @@ class DockAccessibilityService : AccessibilityService() {
         val node = findFocusedEditableNode() ?: return false
         val editorId = syncUndoContext(node)
         val currentText = readNodeText(node)
-        val selStart = node.textSelectionStart
-        val selEnd = node.textSelectionEnd
+        val (selStart, selEnd) = resolveEffectiveSelection(editorId, currentText, node)
         val preCursor = if (selEnd in 0..currentText.length) selEnd else currentText.length
-        undoStack.pushSnapshot(currentText, preCursor)
 
-        // Single-line inputs (search/URL/chat send bars) prefer IME submit action on API 30+,
-        // whereas multi-line editors (including Jetpack Compose OutlinedTextField which leaves
-        // legacy AccessibilityNodeInfo.isMultiLine=false) should insert a real newline.
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
         val multiLineHeightPx = (76f * resources.displayMetrics.density).toInt()
@@ -298,6 +386,7 @@ class DockAccessibilityService : AccessibilityService() {
             }
             if (hasImeEnter) {
                 cancelPendingSelection()
+                pendingLogicalCursor = null
                 editRevision.incrementAndGet()
                 val submitted = runCatching {
                     node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
@@ -311,6 +400,9 @@ class DockAccessibilityService : AccessibilityService() {
 
         val result = TextEditLogic.insertNewline(currentText, selStart, selEnd)
         val ok = applyTextAndCursor(node, editorId, result.text, result.cursorIndex)
+        if (ok) {
+            undoStack.pushCommittedEdit(currentText, preCursor, result.text)
+        }
         Log.i(TAG, "A11Y_ACTION enter mode=newline ok=$ok len=${currentText.length}->${result.text.length}")
         return ok
     }
@@ -319,22 +411,26 @@ class DockAccessibilityService : AccessibilityService() {
         val node = findFocusedEditableNode() ?: return false
         val editorId = syncUndoContext(node)
         val currentText = readNodeText(node)
-        val previous = undoStack.popDifferentFrom(currentText) ?: return false
+        val previous = undoStack.popIfMatchesCurrent(currentText) ?: return false
         val ok = applyTextAndCursor(node, editorId, previous.first, previous.second)
         Log.i(TAG, "A11Y_ACTION undo ok=$ok len=${currentText.length}->${previous.first.length}")
         return ok
     }
 
-    fun executeRuntimePolish(onComplete: (Boolean, String?) -> Unit) {
+    fun cancelInFlightPolish() {
+        activePolishOpId.incrementAndGet()
+    }
+
+    fun executeRuntimePolish(onComplete: (Long, Boolean, String?) -> Unit): Long {
+        val opId = activePolishOpId.incrementAndGet()
         val node = findFocusedEditableNode()
         if (node == null) {
-            onComplete(false, "no_editable_focus")
-            return
+            onComplete(opId, false, "no_editable_focus")
+            return opId
         }
         val snapshotEditorId = syncUndoContext(node)
         val snapshotText = readNodeText(node)
-        val selStart = node.textSelectionStart
-        val selEnd = node.textSelectionEnd
+        val (selStart, selEnd) = resolveEffectiveSelection(snapshotEditorId, snapshotText, node)
         val hasSelection = selStart in 0..snapshotText.length &&
             selEnd in 0..snapshotText.length &&
             selStart != selEnd
@@ -346,8 +442,8 @@ class DockAccessibilityService : AccessibilityService() {
                 hasExplicitSelection = hasSelection,
             )
         ) {
-            onComplete(false, "selection_required_or_release_disabled")
-            return
+            onComplete(opId, false, "selection_required_or_release_disabled")
+            return opId
         }
 
         val targetSlice = if (hasSelection) {
@@ -356,8 +452,8 @@ class DockAccessibilityService : AccessibilityService() {
             snapshotText
         }
         if (targetSlice.isBlank()) {
-            onComplete(false, "empty_text")
-            return
+            onComplete(opId, false, "empty_text")
+            return opId
         }
 
         val snapshotRevision = editRevision.get()
@@ -366,15 +462,15 @@ class DockAccessibilityService : AccessibilityService() {
         polishExecutor.execute {
             val result = DeepSeekPolishClient.polishBlocking(targetSlice)
             mainHandler.post {
-                if (activeInstance !== this@DockAccessibilityService) {
-                    onComplete(false, "service_destroyed")
+                if (activeInstance !== this@DockAccessibilityService || activePolishOpId.get() != opId) {
+                    onComplete(opId, false, "cancelled")
                     return@post
                 }
                 result.fold(
                     onSuccess = { polished ->
                         val liveNode = findFocusedEditableNode()
                         if (liveNode == null) {
-                            onComplete(false, "focus_lost")
+                            onComplete(opId, false, "focus_lost")
                             return@fold
                         }
                         val liveEditorId = buildEditorIdentity(liveNode)
@@ -389,31 +485,37 @@ class DockAccessibilityService : AccessibilityService() {
                             )
                         ) {
                             Log.w(TAG, "A11Y_ACTION polish aborted: target field or text changed in flight")
-                            onComplete(false, "stale_target")
+                            onComplete(opId, false, "stale_target")
                             return@fold
                         }
 
-                        undoStack.pushSnapshot(snapshotText, preCursor)
                         val edit = if (hasSelection) {
                             TextEditLogic.replaceRangeOrAll(liveText, selStart, selEnd, polished)
                         } else {
                             TextEditLogic.replaceRangeOrAll(liveText, -1, -1, polished)
                         }
                         val applied = applyTextAndCursor(liveNode, liveEditorId, edit.text, edit.cursorIndex)
+                        if (applied) {
+                            undoStack.pushCommittedEdit(snapshotText, preCursor, edit.text)
+                        }
                         Log.i(TAG, "A11Y_ACTION polish ok=$applied len=${liveText.length}->${edit.text.length}")
-                        onComplete(applied, if (applied) polished else "apply_failed")
+                        onComplete(opId, applied, if (applied) polished else "apply_failed")
                     },
                     onFailure = { err ->
                         Log.w(TAG, "A11Y_ACTION polish failed: ${err.message}")
-                        onComplete(false, err.message)
+                        onComplete(opId, false, err.message)
                     },
                 )
             }
         }
+        return opId
     }
 
     companion object {
         private const val TAG = "OpenLessDock"
+        private const val MAX_BFS_VISITED = 240
+        private const val MAX_BFS_QUEUE = 256
+        private const val MAX_BFS_CHILDREN_PER_NODE = 64
 
         @Volatile
         private var activeInstance: DockAccessibilityService? = null
@@ -431,13 +533,17 @@ class DockAccessibilityService : AccessibilityService() {
         fun performEnter(): Boolean = activeInstance?.executeEnter() ?: false
         fun performUndo(): Boolean = activeInstance?.executeUndo() ?: false
 
-        fun performRuntimePolish(onComplete: (Boolean, String?) -> Unit) {
+        fun cancelActivePolish() {
+            activeInstance?.cancelInFlightPolish()
+        }
+
+        fun performRuntimePolish(onComplete: (Long, Boolean, String?) -> Unit): Long {
             val instance = activeInstance
             if (instance == null) {
-                onComplete(false, "a11y_disabled")
-                return
+                onComplete(0L, false, "a11y_disabled")
+                return 0L
             }
-            instance.executeRuntimePolish(onComplete)
+            return instance.executeRuntimePolish(onComplete)
         }
 
         fun forceRefreshFocus() {

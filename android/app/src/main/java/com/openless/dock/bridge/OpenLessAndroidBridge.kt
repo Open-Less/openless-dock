@@ -11,8 +11,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Pure session-monotonic state tracker separating hold-session ownership from stale external
- * broadcasts so delayed updates from an earlier utterance can never suppress STOP on hold release.
+ * Pure session-monotonic state tracker separating hold-session ownership from stale/out-of-order
+ * external broadcasts:
+ * - Only locally issued session IDs (1..seq) are accepted for versioned updates, preventing
+ *   arbitrary Long.MAX_VALUE poisoning or allocator regression.
+ * - Within the same sessionId, phase transitions are monotonic (Recording -> Processing -> Idle),
+ *   so a delayed Recording echo can never reverse a completed endHold().
+ * - While a hold session is actively depressed, stale/unversioned non-recording updates are ignored
+ *   and releasing Hold unconditionally emits STOP for that session.
  */
 class DictationSessionTracker {
     private val seq = AtomicLong(0L)
@@ -24,26 +30,31 @@ class DictationSessionTracker {
     private var activeHoldSessionId: Long = 0L
 
     @Volatile
+    private var sessionPhaseRank: Int = 0 // 0=init, 1=recording, 2=processing, 3=idle/done
+
+    @Volatile
     var state: DictationState = DictationState.Idle
         private set
+
+    fun currentIssuedSessionId(): Long = seq.get()
 
     fun beginHold(): Long? {
         if (activeHoldSessionId != 0L) return null
         val id = seq.incrementAndGet()
         latestSessionId = id
         activeHoldSessionId = id
+        sessionPhaseRank = 1
         state = DictationState.Recording
         return id
     }
 
-    /**
-     * Always dispatches STOP when a hold session is active, even if an earlier/stale external
-     * broadcast temporarily altered [state] between press and release.
-     */
     fun endHold(): Long? {
         val id = activeHoldSessionId
         if (id == 0L) return null
         activeHoldSessionId = 0L
+        if (latestSessionId == id && sessionPhaseRank < 2) {
+            sessionPhaseRank = 2
+        }
         state = DictationState.Processing
         return id
     }
@@ -57,6 +68,7 @@ class DictationSessionTracker {
             DictationState.Recording -> DictationState.Processing
             DictationState.Processing -> DictationState.Idle
         }
+        sessionPhaseRank = phaseRankOf(next)
         state = next
         return id to next
     }
@@ -65,6 +77,7 @@ class DictationSessionTracker {
         activeHoldSessionId = 0L
         val id = seq.incrementAndGet()
         latestSessionId = id
+        sessionPhaseRank = 3
         state = DictationState.Idle
         return id
     }
@@ -75,7 +88,12 @@ class DictationSessionTracker {
             "processing" -> DictationState.Processing
             else -> DictationState.Idle
         }
-        // Reject stale session updates from superseded utterances
+        val issuedMax = seq.get()
+        // Reject negative IDs or IDs higher than anything locally issued (blocks Long.MAX_VALUE poisoning)
+        if (incomingSessionId < 0L || (incomingSessionId > 0L && incomingSessionId > issuedMax)) {
+            return false
+        }
+        // Reject stale updates from older sessions
         if (incomingSessionId > 0L && incomingSessionId < latestSessionId) {
             return false
         }
@@ -85,9 +103,22 @@ class DictationSessionTracker {
         ) {
             return false
         }
+        val incomingRank = phaseRankOf(parsed)
+        // Within the same session (or unversioned update after endHold), reject backward phase regression
+        // (e.g., delayed "recording" echo arriving after endHold moved session to Processing).
+        if ((incomingSessionId == 0L || incomingSessionId == latestSessionId) &&
+            state == DictationState.Processing &&
+            parsed == DictationState.Recording
+        ) {
+            return false
+        }
+        if (incomingSessionId > 0L && incomingSessionId == latestSessionId && incomingRank < sessionPhaseRank) {
+            return false
+        }
         if (incomingSessionId > latestSessionId) {
             latestSessionId = incomingSessionId
         }
+        sessionPhaseRank = incomingRank
         state = parsed
         return true
     }
@@ -95,26 +126,26 @@ class DictationSessionTracker {
     fun forceState(next: DictationState) {
         if (next == DictationState.Idle) {
             activeHoldSessionId = 0L
+            sessionPhaseRank = 3
+        } else {
+            sessionPhaseRank = phaseRankOf(next)
         }
         state = next
     }
 
     fun hasActiveHold(): Boolean = activeHoldSessionId != 0L
+
+    private fun phaseRankOf(s: DictationState): Int = when (s) {
+        DictationState.Recording -> 1
+        DictationState.Processing -> 2
+        DictationState.Idle -> 3
+    }
 }
 
 /**
  * Route A companion bridge between standalone OpenLess Dock and OpenLess Android (com.openless.app).
- *
- * Companion Intent contract (signature-permission guarded via [PERMISSION_DOCK_BRIDGE]):
- *   - com.openless.app.action.DOCK_TOGGLE_DICTATION
- *   - com.openless.app.action.DOCK_START_DICTATION
- *   - com.openless.app.action.DOCK_STOP_DICTATION
- *   - com.openless.app.action.DOCK_CANCEL_DICTATION
- *   - com.openless.app.action.DOCK_VOICE_POLISH
- *
- * Status broadcast returned by OpenLess Android:
- *   - Action: com.openless.dock.action.OPENLESS_STATE_CHANGED
- *   - Extras: "state" ("idle" | "recording" | "processing"), optional "sessionId" (Long)
+ * Verifies matching signing certificates via PackageManager.checkSignatures before trusting or
+ * routing companion broadcasts so an impostor/incompatible package cannot spoof or suppress fallback.
  */
 object OpenLessAndroidBridge {
     const val OPENLESS_PACKAGE = "com.openless.app"
@@ -136,22 +167,26 @@ object OpenLessAndroidBridge {
     private val _dictationState = MutableStateFlow(DictationState.Idle)
     val dictationState: StateFlow<DictationState> = _dictationState.asStateFlow()
 
-    fun isOpenLessInstalled(context: Context): Boolean = try {
+    fun isOpenLessInstalled(context: Context): Boolean = isVerifiedCompanionInstalled(context)
+
+    fun isVerifiedCompanionInstalled(context: Context): Boolean = try {
+        val pm = context.packageManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.packageManager.getPackageInfo(
-                OPENLESS_PACKAGE,
-                PackageManager.PackageInfoFlags.of(0),
-            )
+            pm.getPackageInfo(OPENLESS_PACKAGE, PackageManager.PackageInfoFlags.of(0))
         } else {
             @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(OPENLESS_PACKAGE, 0)
+            pm.getPackageInfo(OPENLESS_PACKAGE, 0)
         }
-        true
+        @Suppress("DEPRECATION")
+        pm.checkSignatures(context.packageName, OPENLESS_PACKAGE) == PackageManager.SIGNATURE_MATCH
     } catch (_: Throwable) {
         false
     }
 
+    fun hasActiveHold(): Boolean = synchronized(lock) { tracker.hasActiveHold() }
+
     fun openOpenLessApp(context: Context): Boolean {
+        if (!isVerifiedCompanionInstalled(context)) return false
         val launch = context.packageManager.getLaunchIntentForPackage(OPENLESS_PACKAGE) ?: return false
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching {
@@ -161,51 +196,51 @@ object OpenLessAndroidBridge {
     }
 
     fun toggleDictation(context: Context): Boolean {
-        val installed = isOpenLessInstalled(context)
+        val verified = isVerifiedCompanionInstalled(context)
         val (sessionId, next) = synchronized(lock) { tracker.toggle() }
-        if (installed) {
+        if (verified) {
             dispatchBridgeBroadcast(context, ACTION_DOCK_TOGGLE, sessionId)
         }
         _dictationState.value = next
-        return installed
+        return verified
     }
 
     fun startDictationForHold(context: Context): Boolean {
-        val installed = isOpenLessInstalled(context)
-        val sessionId = synchronized(lock) { tracker.beginHold() } ?: return installed
-        if (installed) {
+        val verified = isVerifiedCompanionInstalled(context)
+        val sessionId = synchronized(lock) { tracker.beginHold() } ?: return verified
+        if (verified) {
             dispatchBridgeBroadcast(context, ACTION_DOCK_START, sessionId)
         }
         _dictationState.value = DictationState.Recording
-        return installed
+        return verified
     }
 
     fun stopDictationForHold(context: Context): Boolean {
-        val installed = isOpenLessInstalled(context)
-        val sessionId = synchronized(lock) { tracker.endHold() } ?: return installed
-        if (installed) {
+        val verified = isVerifiedCompanionInstalled(context)
+        val sessionId = synchronized(lock) { tracker.endHold() } ?: return verified
+        if (verified) {
             dispatchBridgeBroadcast(context, ACTION_DOCK_STOP, sessionId)
         }
         _dictationState.value = DictationState.Processing
-        return installed
+        return verified
     }
 
     fun cancelActiveSession(context: Context): Boolean {
-        val installed = isOpenLessInstalled(context)
+        val verified = isVerifiedCompanionInstalled(context)
         val sessionId = synchronized(lock) { tracker.cancel() }
-        if (installed) {
+        if (verified) {
             dispatchBridgeBroadcast(context, ACTION_DOCK_CANCEL, sessionId)
         }
         _dictationState.value = DictationState.Idle
-        return installed
+        return verified
     }
 
     fun triggerSelectionPolish(context: Context): Boolean {
-        val installed = isOpenLessInstalled(context)
-        if (installed) {
+        val verified = isVerifiedCompanionInstalled(context)
+        if (verified) {
             dispatchBridgeBroadcast(context, ACTION_DOCK_POLISH, sessionId = 0L)
         }
-        return installed
+        return verified
     }
 
     fun onExternalStateUpdate(rawState: String?, sessionId: Long = 0L): Boolean {

@@ -75,6 +75,7 @@ class DockOverlayService : Service() {
     private var isIdleDimmed: Boolean = false
     private var isDraggingNow: Boolean = false
     private var pendingSnapAnimation: Boolean = false
+    private var inFlightPolishOpId: Long = 0L
 
     private var snapAnimator: ValueAnimator? = null
     private var pulseAnimator: ValueAnimator? = null
@@ -88,7 +89,8 @@ class DockOverlayService : Service() {
     }
 
     private val standaloneProcessingResetRunnable = Runnable {
-        if (!OpenLessAndroidBridge.isOpenLessInstalled(this) &&
+        if (inFlightPolishOpId == 0L &&
+            !OpenLessAndroidBridge.isVerifiedCompanionInstalled(this) &&
             OpenLessAndroidBridge.dictationState.value == DictationState.Processing
         ) {
             OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
@@ -117,7 +119,7 @@ class DockOverlayService : Service() {
             OpenLessAndroidBridge.dictationState.collectLatest { state ->
                 currentDictation = state
                 updatePulseAnimation()
-                if (state == DictationState.Processing) {
+                if (state == DictationState.Processing && inFlightPolishOpId == 0L) {
                     scheduleStandaloneProcessingReset()
                 }
                 if (state != DictationState.Idle) {
@@ -171,7 +173,14 @@ class DockOverlayService : Service() {
         mainHandler.removeCallbacksAndMessages(null)
         snapAnimator?.cancel()
         pulseAnimator?.cancel()
-        if (!OpenLessAndroidBridge.isOpenLessInstalled(this) &&
+        if (inFlightPolishOpId != 0L) {
+            inFlightPolishOpId = 0L
+            DockAccessibilityService.cancelActivePolish()
+        }
+        if (OpenLessAndroidBridge.hasActiveHold()) {
+            // Never abandon an owned active hold recording (companion or standalone) during teardown
+            OpenLessAndroidBridge.cancelActiveSession(this)
+        } else if (!OpenLessAndroidBridge.isVerifiedCompanionInstalled(this) &&
             OpenLessAndroidBridge.dictationState.value != DictationState.Idle
         ) {
             OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
@@ -463,7 +472,15 @@ class DockOverlayService : Service() {
                 }
             }
             DockButtonKind.Undo -> {
-                if (currentDictation != DictationState.Idle) {
+                if (inFlightPolishOpId != 0L) {
+                    inFlightPolishOpId = 0L
+                    DockAccessibilityService.cancelActivePolish()
+                    if (!OpenLessAndroidBridge.hasActiveHold() &&
+                        OpenLessAndroidBridge.dictationState.value == DictationState.Processing
+                    ) {
+                        OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
+                    }
+                } else if (currentDictation != DictationState.Idle) {
                     OpenLessAndroidBridge.cancelActiveSession(this)
                 } else if (!DockAccessibilityService.isRunning.value) {
                     showShortToast(DockStrings.t("toast.a11yNeeded", lang))
@@ -472,19 +489,30 @@ class DockOverlayService : Service() {
                 }
             }
             DockButtonKind.Edit -> {
-                if (OpenLessAndroidBridge.isOpenLessInstalled(this)) {
+                if (OpenLessAndroidBridge.isVerifiedCompanionInstalled(this)) {
                     OpenLessAndroidBridge.triggerSelectionPolish(this)
                 } else if (DeepSeekPolishClient.hasRuntimeApiKey()) {
                     if (!DockAccessibilityService.isRunning.value) {
                         showShortToast(DockStrings.t("toast.a11yNeeded", lang))
                         return
                     }
-                    OpenLessAndroidBridge.setStateInternal(DictationState.Processing)
-                    DockAccessibilityService.performRuntimePolish { ok, _ ->
-                        OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
+                    mainHandler.removeCallbacks(standaloneProcessingResetRunnable)
+                    val opId = DockAccessibilityService.performRuntimePolish { finishedOpId, ok, _ ->
+                        if (inFlightPolishOpId == finishedOpId) {
+                            inFlightPolishOpId = 0L
+                            if (!OpenLessAndroidBridge.hasActiveHold() &&
+                                OpenLessAndroidBridge.dictationState.value == DictationState.Processing
+                            ) {
+                                OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
+                            }
+                        }
                         if (ok) {
                             showShortToast(DockStrings.t("toast.polishDone", lang))
                         }
+                    }
+                    inFlightPolishOpId = opId
+                    if (!OpenLessAndroidBridge.hasActiveHold()) {
+                        OpenLessAndroidBridge.setStateInternal(DictationState.Processing)
                     }
                 } else {
                     showShortToast(DockStrings.t("toast.polishNoKey", lang))
