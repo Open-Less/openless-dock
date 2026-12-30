@@ -108,3 +108,39 @@ journeys:
     - F-b7ab38c0e4bf
     - F-17e7764e6691
     mutant_patch: qa-bank/mutants/overlay_teardown_regression.patch
+- id: android-manifest-permission-mutant-gate
+  title: AndroidManifest receiver signature-permission mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite bridge
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:27:36.372523140+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-d9a55e687239
+    - F-f239f23348a9
+    mutant_patch: qa-bank/mutants/manifest_permission_regression.patch
+- id: android-receiver-auth-mutant-gate
+  title: DockCommandReceiver anti-squatting sender-auth mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite bridge
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:27:43.731419235+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-6a4a30257bf1
+    - F-38505d48fe91
+    mutant_patch: qa-bank/mutants/receiver_auth_regression.patch

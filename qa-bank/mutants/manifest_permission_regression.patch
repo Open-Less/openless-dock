@@ -1,0 +1,11 @@
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -62,7 +62,6 @@
+         <receiver
+             android:name=".bridge.DockCommandReceiver"
+-            android:exported="true"
+-            android:permission="com.openless.dock.permission.DOCK_BRIDGE">
++            android:exported="true">
+             <intent-filter>
+                 <action android:name="com.openless.dock.action.OPENLESS_STATE_CHANGED" />
+                 <action android:name="com.openless.dock.action.COMMAND" />
