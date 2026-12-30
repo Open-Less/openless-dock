@@ -94,6 +94,23 @@ class SecurityAndConcurrencyRegressionTest {
         assertFalse(tracker.applyExternalState("recording", incomingSessionId = 0L))
         assertEquals(DictationState.Idle, tracker.state)
         assertNull(tracker.endHold())
+
+        // Exact-session terminal Idle during an active hold must NOT be reversed back to Processing by endHold
+        val s2 = tracker.beginHold()
+        assertNotNull(s2)
+        assertTrue(tracker.applyExternalState("idle", incomingSessionId = s2!!))
+        assertEquals(DictationState.Idle, tracker.state)
+        assertNull(tracker.endHold())
+        assertEquals(DictationState.Idle, tracker.state)
+
+        // Companion-initiated dictation on a fresh install (local seq == 0) is reflected cleanly
+        val fresh = DictationSessionTracker()
+        assertTrue(fresh.applyExternalState("recording", incomingSessionId = 42L))
+        assertEquals(DictationState.Recording, fresh.state)
+        assertTrue(fresh.applyExternalState("processing", incomingSessionId = 42L))
+        assertFalse(fresh.applyExternalState("recording", incomingSessionId = 42L))
+        assertTrue(fresh.applyExternalState("idle", incomingSessionId = 42L))
+        assertEquals(DictationState.Idle, fresh.state)
     }
 
     @Test

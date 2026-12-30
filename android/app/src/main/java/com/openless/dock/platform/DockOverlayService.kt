@@ -91,12 +91,17 @@ class DockOverlayService : Service() {
     }
 
     private val standaloneProcessingResetRunnable = Runnable {
-        if (inFlightPolishOpId == 0L &&
-            !OpenLessAndroidBridge.isVerifiedCompanionInstalled(this) &&
-            OpenLessAndroidBridge.dictationState.value == DictationState.Processing
+        if (OpenLessAndroidBridge.isVerifiedCompanionInstalled(this) ||
+            OpenLessAndroidBridge.dictationState.value != DictationState.Processing
         ) {
-            OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
+            return@Runnable
         }
+        if (inFlightPolishOpId != 0L) {
+            // Re-arm instead of dropping while standalone polish is still running
+            scheduleStandaloneProcessingReset()
+            return@Runnable
+        }
+        OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
     }
 
     override fun onCreate() {
@@ -516,6 +521,11 @@ class DockOverlayService : Service() {
                             ) {
                                 polishOwnedProcessingState = false
                                 OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
+                            } else if (!polishOwnedProcessingState &&
+                                !OpenLessAndroidBridge.isVerifiedCompanionInstalled(this) &&
+                                OpenLessAndroidBridge.dictationState.value == DictationState.Processing
+                            ) {
+                                scheduleStandaloneProcessingReset()
                             }
                         }
                         if (ok) {
@@ -966,8 +976,15 @@ class DockOverlayService : Service() {
                     backspaceRepeated = false
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
 
-                    deferredStopRunnable?.let { mainHandler.removeCallbacks(it) }
-                    deferredStopRunnable = null
+                    // Flush any pending deferred hold STOP before handling a new touch so rapid
+                    // follow-up taps (e.g. Backspace) never discard a scheduled companion STOP.
+                    if (pendingDeferredHoldStop) {
+                        deferredStopRunnable?.let { mainHandler.removeCallbacks(it) }
+                        deferredStopRunnable = null
+                        pendingDeferredHoldStop = false
+                        OpenLessAndroidBridge.stopDictationForHold(context)
+                        scheduleStandaloneProcessingReset()
+                    }
 
                     val btn = downButton
                     if (!cfg.collapsed && btn != null) {

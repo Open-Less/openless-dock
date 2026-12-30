@@ -24,7 +24,13 @@ class DictationSessionTracker {
     private val seq = AtomicLong(0L)
 
     @Volatile
-    private var latestSessionId: Long = 0L
+    private var latestLocalSessionId: Long = 0L
+
+    @Volatile
+    private var latestExternalSessionId: Long = 0L
+
+    @Volatile
+    private var ownerIsLocal: Boolean = false
 
     @Volatile
     private var activeHoldSessionId: Long = 0L
@@ -41,7 +47,8 @@ class DictationSessionTracker {
     fun beginHold(): Long? {
         if (activeHoldSessionId != 0L) return null
         val id = seq.incrementAndGet()
-        latestSessionId = id
+        latestLocalSessionId = id
+        ownerIsLocal = true
         activeHoldSessionId = id
         sessionPhaseRank = 1
         state = DictationState.Recording
@@ -52,7 +59,12 @@ class DictationSessionTracker {
         val id = activeHoldSessionId
         if (id == 0L) return null
         activeHoldSessionId = 0L
-        if (latestSessionId == id && sessionPhaseRank < 2) {
+        // If the companion already confirmed terminal Idle for this exact session, retain Idle.
+        if (ownerIsLocal && latestLocalSessionId == id && sessionPhaseRank >= 3) {
+            state = DictationState.Idle
+            return null
+        }
+        if (ownerIsLocal && latestLocalSessionId == id && sessionPhaseRank < 2) {
             sessionPhaseRank = 2
         }
         state = DictationState.Processing
@@ -62,7 +74,8 @@ class DictationSessionTracker {
     fun toggle(): Pair<Long, DictationState> {
         activeHoldSessionId = 0L
         val id = seq.incrementAndGet()
-        latestSessionId = id
+        latestLocalSessionId = id
+        ownerIsLocal = true
         val next = when (state) {
             DictationState.Idle -> DictationState.Recording
             DictationState.Recording -> DictationState.Processing
@@ -76,7 +89,8 @@ class DictationSessionTracker {
     fun cancel(): Long {
         activeHoldSessionId = 0L
         val id = seq.incrementAndGet()
-        latestSessionId = id
+        latestLocalSessionId = id
+        ownerIsLocal = true
         sessionPhaseRank = 3
         state = DictationState.Idle
         return id
@@ -88,36 +102,68 @@ class DictationSessionTracker {
             "processing" -> DictationState.Processing
             else -> DictationState.Idle
         }
-        val issuedMax = seq.get()
-        // Reject negative IDs or IDs higher than anything locally issued (blocks Long.MAX_VALUE poisoning)
-        if (incomingSessionId < 0L || (incomingSessionId > 0L && incomingSessionId > issuedMax)) {
-            return false
-        }
-        // Reject stale updates from older sessions
-        if (incomingSessionId > 0L && incomingSessionId < latestSessionId) {
-            return false
-        }
-        // While a hold gesture is actively depressed, ignore unversioned or older non-recording echoes
-        if (activeHoldSessionId != 0L && parsed != DictationState.Recording &&
-            (incomingSessionId <= 0L || incomingSessionId < activeHoldSessionId)
-        ) {
+        if (incomingSessionId < 0L || incomingSessionId == Long.MAX_VALUE) {
             return false
         }
         val incomingRank = phaseRankOf(parsed)
-        // Enforce monotonic phase progression (Recording -> Processing -> Idle) for both versioned
-        // updates matching latestSessionId AND unversioned (incomingSessionId == 0L) echoes so a
-        // delayed unversioned Recording echo can never reopen a Processing or Idle session.
-        if ((incomingSessionId == 0L || incomingSessionId == latestSessionId) &&
-            incomingRank < sessionPhaseRank
-        ) {
+
+        // While a hold gesture is actively depressed, ONLY accept exact-session updates for that hold
+        if (activeHoldSessionId != 0L) {
+            if (incomingSessionId != activeHoldSessionId) {
+                return false
+            }
+            if (incomingRank < sessionPhaseRank) {
+                return false
+            }
+            sessionPhaseRank = incomingRank
+            state = parsed
+            return true
+        }
+
+        // Unversioned broadcast (sessionId == 0): advance current active session monotonically only;
+        // never reopen a completed/idle session.
+        if (incomingSessionId == 0L) {
+            if (state == DictationState.Idle && parsed != DictationState.Idle) {
+                return false
+            }
+            if (incomingRank < sessionPhaseRank) {
+                return false
+            }
+            sessionPhaseRank = incomingRank
+            state = parsed
+            return true
+        }
+
+        // Versioned echo matching our active locally-initiated session
+        if (ownerIsLocal && incomingSessionId == latestLocalSessionId) {
+            if (incomingRank < sessionPhaseRank) {
+                return false
+            }
+            sessionPhaseRank = incomingRank
+            state = parsed
+            return true
+        }
+
+        // Reject stale older locally-issued session IDs
+        if (ownerIsLocal && incomingSessionId < latestLocalSessionId) {
             return false
         }
-        if (incomingSessionId == 0L && state == DictationState.Idle && parsed != DictationState.Idle) {
+
+        // Companion-initiated session (started directly in OpenLess app, even when local seq == 0):
+        // enforce separate external monotonic watermark without corrupting local seq.
+        if (!ownerIsLocal && incomingSessionId < latestExternalSessionId) {
             return false
         }
-        if (incomingSessionId > latestSessionId) {
-            latestSessionId = incomingSessionId
+        if (!ownerIsLocal && incomingSessionId == latestExternalSessionId && incomingRank < sessionPhaseRank) {
+            return false
         }
+        if (ownerIsLocal && state != DictationState.Idle && incomingSessionId <= latestExternalSessionId) {
+            return false
+        }
+        if (incomingSessionId > latestExternalSessionId) {
+            latestExternalSessionId = incomingSessionId
+        }
+        ownerIsLocal = false
         sessionPhaseRank = incomingRank
         state = parsed
         return true

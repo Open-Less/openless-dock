@@ -1,0 +1,48 @@
+schema_version: 1
+journeys:
+- id: android-jvm-regression-suite
+  title: Android 31-test JVM regression suite (sender auth, session monotonicity, verified undo, logical cursor, polish guards)
+  surface: unit
+  cmd: GRADLE_RO_DEP_CACHE=/config/.gradle/caches GRADLE_USER_HOME=/tmp/gradle-qa-home ANDROID_HOME=/config/android-sdk /config/tools/gradle-8.11.1/bin/gradle -p android --project-cache-dir /tmp/gradle-proj-cache --offline --no-daemon --console=plain testDebugUnitTest --rerun
+  script: null
+  timeout_secs: 160
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:12:42.551633138+00:00
+  empirical:
+    mode: none
+    finding_ids:
+    - F-d9a55e687239
+    - F-f239f23348a9
+    - F-6a4a30257bf1
+    - F-38505d48fe91
+    - F-d78ab0547dd1
+    - F-8d6a978f1150
+    - F-4562397d80c4
+    - F-b423659c323d
+    - F-49486616351c
+- id: android-platform-boundary-invariants
+  title: Android manifest permission, active-window accessibility, and overlay teardown invariant verifier
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:12:42.685351514+00:00
+  empirical:
+    mode: none
+    finding_ids:
+    - F-d9a55e687239
+    - F-f239f23348a9
+    - F-38505d48fe91
+    - F-5118b966e44a
+    - F-ee6f2a36df10
+    - F-b7ab38c0e4bf
+    - F-17e7764e6691

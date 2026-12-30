@@ -266,7 +266,9 @@ class DockAccessibilityService : AccessibilityService() {
         } else {
             ""
         }
-        return "${node.windowId}|${node.packageName ?: ""}|$idPart|$unique|${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}"
+        // Use stable top-left origin rather than mutable right/bottom so auto-growing multiline
+        // editors retain identity when inserting newlines.
+        return "${node.windowId}|${node.packageName ?: ""}|$idPart|$unique|${bounds.left},${bounds.top}"
     }
 
     private fun syncUndoContext(node: AccessibilityNodeInfo): String {
