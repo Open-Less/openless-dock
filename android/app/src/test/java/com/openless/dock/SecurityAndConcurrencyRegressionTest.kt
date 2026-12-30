@@ -89,6 +89,10 @@ class SecurityAndConcurrencyRegressionTest {
         // Final "idle" for same session is accepted
         assertTrue(tracker.applyExternalState("idle", incomingSessionId = s1))
         assertEquals(DictationState.Idle, tracker.state)
+
+        // Delayed unversioned "recording" echo after Idle must NOT reopen completed session
+        assertFalse(tracker.applyExternalState("recording", incomingSessionId = 0L))
+        assertEquals(DictationState.Idle, tracker.state)
         assertNull(tracker.endHold())
     }
 
@@ -170,6 +174,23 @@ class SecurityAndConcurrencyRegressionTest {
         try {
             DeepSeekPolishClient.parsePolishedResponse(truncated)
             fail("Expected finish_reason=length rejection")
+        } catch (_: IllegalStateException) {
+            // expected
+        }
+
+        val missingFinishReason = """
+            {
+              "choices": [
+                {
+                  "index": 0,
+                  "message": { "role": "assistant", "content": "Partial without finish reason" }
+                }
+              ]
+            }
+        """.trimIndent()
+        try {
+            DeepSeekPolishClient.parsePolishedResponse(missingFinishReason)
+            fail("Expected missing finish_reason rejection")
         } catch (_: IllegalStateException) {
             // expected
         }

@@ -421,13 +421,13 @@ class DockAccessibilityService : AccessibilityService() {
         activePolishOpId.incrementAndGet()
     }
 
-    fun executeRuntimePolish(onComplete: (Long, Boolean, String?) -> Unit): Long {
-        val opId = activePolishOpId.incrementAndGet()
-        val node = findFocusedEditableNode()
-        if (node == null) {
-            onComplete(opId, false, "no_editable_focus")
-            return opId
-        }
+    /**
+     * Launches an operation-scoped async Voice Polish job. Returns the non-zero operation ID when
+     * submitted to the background executor, or `null` if rejected synchronously (in which case
+     * [onComplete] is NOT invoked so callers never see stale/unassigned operation IDs).
+     */
+    fun executeRuntimePolish(onComplete: (Long, Boolean, String?) -> Unit): Long? {
+        val node = findFocusedEditableNode() ?: return null
         val snapshotEditorId = syncUndoContext(node)
         val snapshotText = readNodeText(node)
         val (selStart, selEnd) = resolveEffectiveSelection(snapshotEditorId, snapshotText, node)
@@ -442,8 +442,7 @@ class DockAccessibilityService : AccessibilityService() {
                 hasExplicitSelection = hasSelection,
             )
         ) {
-            onComplete(opId, false, "selection_required_or_release_disabled")
-            return opId
+            return null
         }
 
         val targetSlice = if (hasSelection) {
@@ -452,14 +451,18 @@ class DockAccessibilityService : AccessibilityService() {
             snapshotText
         }
         if (targetSlice.isBlank()) {
-            onComplete(opId, false, "empty_text")
-            return opId
+            return null
         }
 
+        val opId = activePolishOpId.incrementAndGet()
         val snapshotRevision = editRevision.get()
         val preCursor = if (selEnd in 0..snapshotText.length) selEnd else snapshotText.length
 
         polishExecutor.execute {
+            // Check cancellation/supersession BEFORE transmitting any editor text over HTTPS
+            if (activeInstance !== this@DockAccessibilityService || activePolishOpId.get() != opId) {
+                return@execute
+            }
             val result = DeepSeekPolishClient.polishBlocking(targetSlice)
             mainHandler.post {
                 if (activeInstance !== this@DockAccessibilityService || activePolishOpId.get() != opId) {
@@ -537,12 +540,8 @@ class DockAccessibilityService : AccessibilityService() {
             activeInstance?.cancelInFlightPolish()
         }
 
-        fun performRuntimePolish(onComplete: (Long, Boolean, String?) -> Unit): Long {
-            val instance = activeInstance
-            if (instance == null) {
-                onComplete(0L, false, "a11y_disabled")
-                return 0L
-            }
+        fun performRuntimePolish(onComplete: (Long, Boolean, String?) -> Unit): Long? {
+            val instance = activeInstance ?: return null
             return instance.executeRuntimePolish(onComplete)
         }
 

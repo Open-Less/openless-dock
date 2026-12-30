@@ -104,15 +104,15 @@ class DictationSessionTracker {
             return false
         }
         val incomingRank = phaseRankOf(parsed)
-        // Within the same session (or unversioned update after endHold), reject backward phase regression
-        // (e.g., delayed "recording" echo arriving after endHold moved session to Processing).
+        // Enforce monotonic phase progression (Recording -> Processing -> Idle) for both versioned
+        // updates matching latestSessionId AND unversioned (incomingSessionId == 0L) echoes so a
+        // delayed unversioned Recording echo can never reopen a Processing or Idle session.
         if ((incomingSessionId == 0L || incomingSessionId == latestSessionId) &&
-            state == DictationState.Processing &&
-            parsed == DictationState.Recording
+            incomingRank < sessionPhaseRank
         ) {
             return false
         }
-        if (incomingSessionId > 0L && incomingSessionId == latestSessionId && incomingRank < sessionPhaseRank) {
+        if (incomingSessionId == 0L && state == DictationState.Idle && parsed != DictationState.Idle) {
             return false
         }
         if (incomingSessionId > latestSessionId) {

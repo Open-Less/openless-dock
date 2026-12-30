@@ -56,8 +56,9 @@ class DockCommandReceiver : BroadcastReceiver() {
         when (action) {
             OpenLessAndroidBridge.ACTION_STATE_CHANGED -> {
                 if (senderUid < 0) {
-                    // Pre-API 34 lacks kernel getSentFromUid; reject unless verified same-signature companion exists
-                    if (!companionMatched) return
+                    // Pre-API 34 lacks kernel getSentFromUid; require BOTH verified same-signature
+                    // companion AND non-squatted signature ownership of DOCK_BRIDGE permission.
+                    if (!companionMatched || !isBridgePermissionSignatureOwned(context)) return
                 } else if (!BridgeSenderAuth.isAuthorizedStateSender(
                         isDebugBuild = BuildConfig.DEBUG,
                         sentFromUid = senderUid,

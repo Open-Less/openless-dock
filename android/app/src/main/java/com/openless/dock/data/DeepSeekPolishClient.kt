@@ -79,8 +79,8 @@ object DeepSeekPolishClient {
         }
         val firstChoice = choices.getJSONObject(0)
         val finishReason = firstChoice.optString("finish_reason", "").trim()
-        if (finishReason.isNotEmpty() && !finishReason.equals("stop", ignoreCase = true)) {
-            throw IllegalStateException("Incomplete polish response: finish_reason=$finishReason")
+        if (!finishReason.equals("stop", ignoreCase = true)) {
+            throw IllegalStateException("Incomplete polish response: finish_reason='${finishReason.ifEmpty { "missing" }}'")
         }
         val msg = firstChoice.optJSONObject("message")
             ?: throw IllegalStateException("Missing message object in choice")

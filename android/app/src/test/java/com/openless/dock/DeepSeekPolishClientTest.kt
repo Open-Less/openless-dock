@@ -33,6 +33,7 @@ class DeepSeekPolishClientTest {
               "choices": [
                 {
                   "index": 0,
+                  "finish_reason": "stop",
                   "message": {
                     "role": "assistant",
                     "content": "  明天下午三点开会。  "
