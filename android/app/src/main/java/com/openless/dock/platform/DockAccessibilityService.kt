@@ -44,17 +44,27 @@ class VerifiedUndoStack(private val maxEntries: Int = 24) {
     }
 
     /**
-     * Returns the previous snapshot ONLY if [currentText] exactly matches the top committed edit's
-     * resulting text. Any intervening native edit invalidates stale entries instead of clobbering.
+     * Peeks the previous snapshot ONLY if [currentText] exactly matches the top committed edit's
+     * resulting text. Call [commitTopPop] only after ACTION_SET_TEXT succeeds so a failed undo
+     * never discards the recovery snapshot.
      */
-    fun popIfMatchesCurrent(currentText: String): Pair<String, Int>? {
+    fun peekIfMatchesCurrent(currentText: String): Pair<String, Int>? {
         val top = history.lastOrNull() ?: return null
         if (top.expectedAfterText != currentText) {
             history.clear()
             return null
         }
-        history.removeLast()
         return top.beforeText to top.beforeCursor
+    }
+
+    fun commitTopPop() {
+        if (history.isNotEmpty()) history.removeLast()
+    }
+
+    fun popIfMatchesCurrent(currentText: String): Pair<String, Int>? {
+        val entry = peekIfMatchesCurrent(currentText) ?: return null
+        commitTopPop()
+        return entry
     }
 
     fun clear() = history.clear()
@@ -174,7 +184,7 @@ class DockAccessibilityService : AccessibilityService() {
         _hasEditableInputFocus.value = hasFocus
         _focusedPackage.value = pkg
         if (changed) {
-            Log.i(TAG, "A11Y_FOCUS editable=$hasFocus pkg=${pkg ?: "none"}")
+            Log.i(TAG, "A11Y_FOCUS editable=$hasFocus")
             DockOverlayService.requestRefresh(this)
         }
     }
@@ -413,8 +423,11 @@ class DockAccessibilityService : AccessibilityService() {
         val node = findFocusedEditableNode() ?: return false
         val editorId = syncUndoContext(node)
         val currentText = readNodeText(node)
-        val previous = undoStack.popIfMatchesCurrent(currentText) ?: return false
+        val previous = undoStack.peekIfMatchesCurrent(currentText) ?: return false
         val ok = applyTextAndCursor(node, editorId, previous.first, previous.second)
+        if (ok) {
+            undoStack.commitTopPop()
+        }
         Log.i(TAG, "A11Y_ACTION undo ok=$ok len=${currentText.length}->${previous.first.length}")
         return ok
     }

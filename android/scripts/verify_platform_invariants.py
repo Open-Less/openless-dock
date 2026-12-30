@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """
 Deterministic Android platform-boundary invariant verifier for OpenLess Dock.
-Audits manifest security boundaries, active-window accessibility scoping, overlay teardown
-hold-session safety, and zero-secret hygiene across android/app/src/main.
+Supports `--suite bridge|a11y|overlay|all` for modular mutant-falsified regression suites.
 """
+import argparse
 import pathlib
 import re
-import sys
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -21,7 +20,7 @@ def read(path: pathlib.Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def check_manifest_and_receiver_auth() -> None:
+def check_bridge_security() -> None:
     manifest = ET.fromstring(read(MAIN / "AndroidManifest.xml"))
     perms = {
         p.attrib.get(f"{ANDROID_NS}name"): p.attrib.get(f"{ANDROID_NS}protectionLevel")
@@ -58,9 +57,15 @@ def check_manifest_and_receiver_auth() -> None:
     assert "checkSignatures(context.packageName, OPENLESS_PACKAGE) == PackageManager.SIGNATURE_MATCH" in bridge_src, (
         "OpenLessAndroidBridge must verify signing certificate match before trusting com.openless.app"
     )
+    assert '"idle" -> DictationState.Idle' in bridge_src and "else -> return false" in bridge_src, (
+        "applyExternalState must reject malformed/unknown state strings instead of defaulting to Idle"
+    )
+    assert "incomingSessionId != activeHoldSessionId" in bridge_src, (
+        "Active hold session must ignore stale/unrelated external broadcasts"
+    )
 
 
-def check_accessibility_scoping_and_guards() -> None:
+def check_a11y_safety() -> None:
     a11y_src = read(JAVA / "platform" / "DockAccessibilityService.kt")
     assert "(win.isFocused || win.isActive)" in a11y_src, (
         "Window scan must restrict editing targets to focused or active windows only"
@@ -68,8 +73,8 @@ def check_accessibility_scoping_and_guards() -> None:
     assert "PendingLogicalCursor" in a11y_src and "resolveEffectiveSelection" in a11y_src, (
         "Rapid mid-text edits must preserve logical cursor across deferred selection restoration"
     )
-    assert "VerifiedUndoStack" in a11y_src and "popIfMatchesCurrent" in a11y_src, (
-        "Undo must validate exact post-edit text match to avoid overwriting native edits"
+    assert "VerifiedUndoStack" in a11y_src and "peekIfMatchesCurrent" in a11y_src and "commitTopPop" in a11y_src, (
+        "Undo must peek and only pop after ACTION_SET_TEXT succeeds without clobbering native edits"
     )
     assert "PolishApplyGuard.canApply" in a11y_src, (
         "Async polish completion must verify editor identity, text snapshot, and edit revision"
@@ -77,14 +82,21 @@ def check_accessibility_scoping_and_guards() -> None:
     assert "bounds.right" not in a11y_src and "bounds.bottom" not in a11y_src, (
         "Editor identity must not depend on mutable right/bottom bounds"
     )
-    # Pre-HTTP cancellation check inside polishExecutor
     m_exec = re.search(r"polishExecutor\.execute\s*\{(.*?)DeepSeekPolishClient\.polishBlocking", a11y_src, re.S)
     assert m_exec is not None and "activePolishOpId.get() != opId" in m_exec.group(1), (
         "Queued polish tasks must check cancellation before transmitting text over HTTPS"
     )
 
+    ds_src = read(JAVA / "data" / "DeepSeekPolishClient.kt")
+    assert "validateEndpoint" in ds_src and "api.deepseek.com" in ds_src, (
+        "DeepSeekPolishClient must strictly allowlist HTTPS api.deepseek.com"
+    )
+    assert 'finishReason.equals("stop", ignoreCase = true)' in ds_src, (
+        "DeepSeekPolishClient must require finish_reason == stop"
+    )
 
-def check_overlay_lifecycle_and_deferred_stop() -> None:
+
+def check_overlay_lifecycle() -> None:
     overlay_src = read(JAVA / "platform" / "DockOverlayService.kt")
     m_destroy = re.search(r"override fun onDestroy\(\)\s*\{(.*?)super\.onDestroy\(\)", overlay_src, re.S)
     assert m_destroy is not None, "Could not locate DockOverlayService.onDestroy"
@@ -102,22 +114,13 @@ def check_overlay_lifecycle_and_deferred_stop() -> None:
         "onDestroy must flush pending hold STOP before removeCallbacksAndMessages(null)"
     )
 
-    # ACTION_DOWN must flush pendingDeferredHoldStop rather than silently discarding it
     m_down = re.search(r"MotionEvent\.ACTION_DOWN\s*->\s*\{(.*?)MotionEvent\.ACTION_MOVE", overlay_src, re.S)
     assert m_down is not None and "if (pendingDeferredHoldStop)" in m_down.group(1) and "stopDictationForHold" in m_down.group(1), (
         "ACTION_DOWN must flush pendingDeferredHoldStop instead of silently discarding deferred STOP"
     )
 
 
-def check_zero_secrets_and_deepseek_guard() -> None:
-    ds_src = read(JAVA / "data" / "DeepSeekPolishClient.kt")
-    assert "validateEndpoint" in ds_src and "api.deepseek.com" in ds_src, (
-        "DeepSeekPolishClient must strictly allowlist HTTPS api.deepseek.com"
-    )
-    assert 'finishReason.equals("stop", ignoreCase = true)' in ds_src, (
-        "DeepSeekPolishClient must require finish_reason == stop"
-    )
-
+def check_zero_secrets() -> None:
     secret_re = re.compile(r"sk-[A-Za-z0-9]{16,}")
     for path in ROOT.rglob("*"):
         if not path.is_file():
@@ -131,11 +134,18 @@ def check_zero_secrets_and_deepseek_guard() -> None:
 
 
 def main() -> None:
-    check_manifest_and_receiver_auth()
-    check_accessibility_scoping_and_guards()
-    check_overlay_lifecycle_and_deferred_stop()
-    check_zero_secrets_and_deepseek_guard()
-    print("ANDROID_PLATFORM_INVARIANTS_VERIFIED=TRUE")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--suite", choices=["bridge", "a11y", "overlay", "all"], default="all")
+    args = parser.parse_args()
+
+    if args.suite in {"bridge", "all"}:
+        check_bridge_security()
+    if args.suite in {"a11y", "all"}:
+        check_a11y_safety()
+    if args.suite in {"overlay", "all"}:
+        check_overlay_lifecycle()
+    check_zero_secrets()
+    print(f"ANDROID_PLATFORM_INVARIANTS_VERIFIED[{args.suite}]=TRUE")
 
 
 if __name__ == "__main__":

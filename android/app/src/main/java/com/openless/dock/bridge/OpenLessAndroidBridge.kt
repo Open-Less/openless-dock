@@ -100,7 +100,8 @@ class DictationSessionTracker {
         val parsed = when (rawState?.trim()?.lowercase()) {
             "recording" -> DictationState.Recording
             "processing" -> DictationState.Processing
-            else -> DictationState.Idle
+            "idle" -> DictationState.Idle
+            else -> return false
         }
         if (incomingSessionId < 0L || incomingSessionId == Long.MAX_VALUE) {
             return false
@@ -150,15 +151,14 @@ class DictationSessionTracker {
         }
 
         // Companion-initiated session (started directly in OpenLess app, even when local seq == 0):
-        // enforce separate external monotonic watermark without corrupting local seq.
-        if (!ownerIsLocal && incomingSessionId < latestExternalSessionId) {
+        // enforce strictly increasing external watermark so completed external sessions can never replay.
+        if (incomingSessionId < latestExternalSessionId) {
             return false
         }
-        if (!ownerIsLocal && incomingSessionId == latestExternalSessionId && incomingRank < sessionPhaseRank) {
-            return false
-        }
-        if (ownerIsLocal && state != DictationState.Idle && incomingSessionId <= latestExternalSessionId) {
-            return false
+        if (incomingSessionId == latestExternalSessionId) {
+            if (ownerIsLocal || incomingRank < sessionPhaseRank || (state == DictationState.Idle && parsed != DictationState.Idle)) {
+                return false
+            }
         }
         if (incomingSessionId > latestExternalSessionId) {
             latestExternalSessionId = incomingSessionId

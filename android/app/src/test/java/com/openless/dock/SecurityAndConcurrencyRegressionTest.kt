@@ -95,10 +95,15 @@ class SecurityAndConcurrencyRegressionTest {
         assertEquals(DictationState.Idle, tracker.state)
         assertNull(tracker.endHold())
 
-        // Exact-session terminal Idle during an active hold must NOT be reversed back to Processing by endHold
+        // Exact-session malformed/null state during an active hold MUST be rejected (cannot suppress STOP)
         val s2 = tracker.beginHold()
         assertNotNull(s2)
-        assertTrue(tracker.applyExternalState("idle", incomingSessionId = s2!!))
+        assertFalse(tracker.applyExternalState(null, incomingSessionId = s2!!))
+        assertFalse(tracker.applyExternalState("bogus_state", incomingSessionId = s2))
+        assertEquals(DictationState.Recording, tracker.state)
+
+        // Exact-session terminal Idle during an active hold must NOT be reversed back to Processing by endHold
+        assertTrue(tracker.applyExternalState("idle", incomingSessionId = s2))
         assertEquals(DictationState.Idle, tracker.state)
         assertNull(tracker.endHold())
         assertEquals(DictationState.Idle, tracker.state)
@@ -110,6 +115,11 @@ class SecurityAndConcurrencyRegressionTest {
         assertTrue(fresh.applyExternalState("processing", incomingSessionId = 42L))
         assertFalse(fresh.applyExternalState("recording", incomingSessionId = 42L))
         assertTrue(fresh.applyExternalState("idle", incomingSessionId = 42L))
+        assertEquals(DictationState.Idle, fresh.state)
+        // Replaying the same completed external session after a local session is rejected
+        fresh.toggle()
+        fresh.cancel()
+        assertFalse(fresh.applyExternalState("recording", incomingSessionId = 42L))
         assertEquals(DictationState.Idle, fresh.state)
     }
 

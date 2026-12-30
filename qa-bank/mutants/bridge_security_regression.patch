@@ -1,0 +1,23 @@
+--- a/android/app/src/main/java/com/openless/dock/bridge/OpenLessAndroidBridge.kt
++++ b/android/app/src/main/java/com/openless/dock/bridge/OpenLessAndroidBridge.kt
+@@ -100,8 +100,7 @@
+         val parsed = when (rawState?.trim()?.lowercase()) {
+             "recording" -> DictationState.Recording
+             "processing" -> DictationState.Processing
+-            "idle" -> DictationState.Idle
+-            else -> return false
++            else -> DictationState.Idle
+         }
+         if (incomingSessionId < 0L || incomingSessionId == Long.MAX_VALUE) {
+             return false
+--- a/android/app/src/main/java/com/openless/dock/bridge/DockCommandReceiver.kt
++++ b/android/app/src/main/java/com/openless/dock/bridge/DockCommandReceiver.kt
+@@ -58,7 +58,7 @@
+                 if (senderUid < 0) {
+                     // Pre-API 34 lacks kernel getSentFromUid; require BOTH verified same-signature
+                     // companion AND non-squatted signature ownership of DOCK_BRIDGE permission.
+-                    if (!companionMatched || !isBridgePermissionSignatureOwned(context)) return
++                    if (!companionMatched) return
+                 } else if (!BridgeSenderAuth.isAuthorizedStateSender(
+                         isDebugBuild = BuildConfig.DEBUG,
+                         sentFromUid = senderUid,

@@ -33,7 +33,7 @@ journeys:
   retries: 0
   tags:
   - unit
-  status: active
+  status: retired
   source_requirement: null
   created_at: 2026-12-30T12:12:42.685351514+00:00
   empirical:
@@ -46,3 +46,65 @@ journeys:
     - F-ee6f2a36df10
     - F-b7ab38c0e4bf
     - F-17e7764e6691
+- id: android-bridge-security-mutant-gate
+  title: Bridge signature/UID auth and malformed-state rejection mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite bridge
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:21:51.284140871+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-d9a55e687239
+    - F-f239f23348a9
+    - F-6a4a30257bf1
+    - F-38505d48fe91
+    - F-67f6741508cf
+    - F-d78ab0547dd1
+    mutant_patch: qa-bank/mutants/bridge_security_regression.patch
+- id: android-a11y-safety-mutant-gate
+  title: Accessibility active-window, verified-undo, logical-cursor, and polish-guard mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite a11y
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:21:51.451843843+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-5118b966e44a
+    - F-8d6a978f1150
+    - F-4562397d80c4
+    - F-b423659c323d
+    - F-49486616351c
+    mutant_patch: qa-bank/mutants/a11y_safety_regression.patch
+- id: android-overlay-lifecycle-mutant-gate
+  title: Overlay deferred-STOP flush and teardown hold-cancellation mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite overlay
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:21:52.397213147+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-ee6f2a36df10
+    - F-b7ab38c0e4bf
+    - F-17e7764e6691
+    mutant_patch: qa-bank/mutants/overlay_teardown_regression.patch
