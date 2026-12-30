@@ -1,24 +1,45 @@
 # OpenLess Dock
 
-> 面向 Windows 平板 / 二合一设备的轻量化、零侵入 [OpenLess](https://github.com/Open-Less/openless) 贴边悬浮触控条（`v0.1.0` · Windows 10/11 · ~110 KB 原生单文件 · GNU AGPL-3.0）
-
 [English](README.md) · **简体中文** · [产品规格](docs/SPEC.md) · [macOS 规划](macos/README.md) · [贡献指南](CONTRIBUTING.md)
 
-![OpenLess Dock 在 Windows 11 26H2 平板桌面上的实拍效果（右侧贴边悬浮条 + 可选底部开关药丸）](docs/assets/desktop-win11.png)
+在 Windows 平板、二合一电脑或掌机上，不用展开触摸键盘就能听写、退格和回车。**OpenLess Dock** 是 [OpenLess](https://github.com/Open-Less/openless) 的独立触屏悬浮条。OpenLess 负责录音、转写和插入文字，Dock 把常用按键放在屏幕边缘。
 
----
+[安装与首次听写](#安装与首次听写) · [按键说明](#语音触发模式与按键说明) · [常见问题](#常见问题) · [卸载](#卸载) · [OpenLess 使用指南](https://github.com/Open-Less/openless/blob/beta/USAGE.zh.md)
 
-## 解决什么痛点？
+## 安装与首次听写
 
-[**OpenLess**](https://github.com/Open-Less/openless)（[openless.top](https://openless.top)）是一款开源 AI 语音输入软件。在拆掉物理键盘的 Windows 平板 / 二合一设备（如 **ROG 幻 X**、**Surface Pro**、Windows 掌机）上，说完话后想顺手**删错字（退格）、回车发送、撤回上一句或再说一段**，往往被迫呼出占掉半屏的系统触摸键盘。
+Dock 目前支持 **Windows 10/11**。其他平台的进度见[各平台规划](#各平台规划)。
 
-**OpenLess Dock** 是一个约 **110 KB** 的外部独立原生悬浮插件，**零修改 OpenLess 核心代码**：
+### 1. 配置 OpenLess
 
-- **绝不抢占输入焦点**：Win32 `WS_EX_NOACTIVATE` + 原生 `WM_POINTER` 0ms 触控通道 + `SendInput`，并禁用触屏长按右键圈，点退格、回车或长按说话均不打断光标。
-- **短按切换 / 长按说话双模式（零滑动冲突）**：长按模式下语音键专用于按住即录、不支持拖动（彻底杜绝拇指抖动误拖）；短按模式下语音键与其他按键均可整排拖动。
-- **智能显示策略**：支持 **始终显示** 与 **仅输入框**（基于 Windows UIA3 + Win32 光标检测，看桌面/刷网页自动隐藏，点进记事本/聊天框/浏览器输入框瞬间浮现）。
-- **双态贴边悬浮球**：4 秒静置自动降透明，一键收起为 `24×56dp` 零缝隙贴边悬浮耳，横竖屏旋转永不丢失。
-- **底部悬浮胶囊开关（可自由开启 / 关闭，默认关闭）**：默认仅常驻右下角系统托盘，不挡任务栏图标；平板需要底栏 1 步显隐时可随时开启或关闭。
+[下载官方 Windows 版 OpenLess](https://github.com/Open-Less/openless/releases/latest)，按照[首次配置指南](https://github.com/Open-Less/openless/blob/beta/USAGE.zh.md#首次配置)授予麦克风权限、配置语音识别服务，然后保持 OpenLess 运行。已经能用 OpenLess 听写的用户可以直接进行下一步。只用退格和回车时可跳过这一步。
+
+### 2. 安装悬浮条
+
+在本仓库选择 **Code → Download ZIP**，解压后进入包含 `install.ps1` 和 `windows` 文件夹的根目录，在此处打开 PowerShell。已安装 Git 的用户也可以用下面两条命令获取源码。
+
+```powershell
+git clone https://github.com/Open-Less/openless-dock.git
+Set-Location openless-dock
+```
+
+两种方式都在仓库根目录运行以下命令。安装脚本用 Windows 自带的 `csc.exe` 编译并启动 Dock，创建当前用户的登录启动项和桌面快捷方式 **OpenLess Dock Settings**。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+### 3. 在记事本里试说一句
+
+1. 打开记事本，轻点空白处放好光标。
+2. 点一下屏幕右侧悬浮条上的麦克风，说「明天上午十点开会」，再点一次结束。等文字出现在光标处。
+3. 点「退格」删掉最后一个字，点「回车」另起一行。在聊天软件里，回车可能会直接发送消息。
+
+想按住说话时，点 `···`，在「语音触发」中选择「长按说话」。按住麦克风录音，松开转写。此时可拖动 `···` 移动悬浮条。
+
+悬浮条使用 Windows 原生窗口，点按或拖动时，光标留在原来的输入框。点箭头能把悬浮条收至屏幕边缘，再点一下即可展开。想让它只在编辑文字时出现，可在「显示策略」中选「仅输入框」。
+
+![Windows 11 平板上的贴边悬浮条与底部开关（底部开关默认关闭）](docs/assets/desktop-win11.png)
 
 ---
 
@@ -29,7 +50,7 @@
 | 模式 | 触发方式 | 拖动规则 | 适用场景 |
 | --- | --- | --- | --- |
 | **短按切换（默认）** | 点一次开麦，再点一次停止并转写 | 语音键与其余按钮均支持按住拖动移位 | 长段口述、解放双手 |
-| **长按说话** | 按住语音键 `0ms` 即刻开麦，松手自动结束并转写（`<180ms` 误碰自动取消） | 语音键专用于长按说话（不支持拖动），拖退格 / 回车 / 底部三点即可移位 | 短句聊天、类微信高频语音 |
+| **长按说话** | 按住语音键开始录音，松手自动结束并转写（`<180ms` 误碰自动取消） | 语音键专用于长按说话（不支持拖动），拖退格 / 回车 / 底部三点即可移位 | 短句聊天、类微信高频语音 |
 
 ### 悬浮条按键一览（可在设置中自由勾选开关）
 
@@ -68,7 +89,7 @@
 - **开启 / 关闭底部悬浮胶囊的 3 种方式**：
   1. **右键菜单一键勾选**：右键点击右下角托盘图标或悬浮条 → 勾选 / 取消勾选 **「底部任务栏快捷药丸（触屏）」**；
   2. **设置面板实时开关**：打开 **悬浮条设置 → 底部任务栏开关** 一键开 / 关（关闭后彻底释放且零后台定时器）；
-  3. **命令行控制**：`OpenLessDock.exe --toggle-pill` / `--show-pill` / `--hide-pill`。
+  3. [命令行控制](#配置文件与-cli-控制)支持 `--toggle-pill`、`--show-pill` 和 `--hide-pill`。
 - **右下角托盘直接控制**：左键单击切换悬浮条显隐，双击直达设置（平板用户可将托盘里的蓝麦克风图标拖出 `^` 折叠区常驻任务栏）。
 
 ![OpenLess Dock Windows 11 底部任务栏快捷开关药丸开启态与隐藏态实拍](docs/assets/taskbar-toggle-zh-CN.png)
@@ -105,27 +126,14 @@ OpenLess Dock 在 Windows 上可直接配合官方 [OpenLess](https://github.com
 
 ---
 
-## 快速安装与彻底卸载
+## 卸载
 
-### 3 秒本地一键编译安装
-
-直接调用 Windows 内置 `csc.exe` 编译安装：
+在系统托盘菜单中选择「退出 OpenLess Dock」，再在 PowerShell 中运行以下命令。它们会删除 Dock 程序、个人配置和两个快捷方式。若想保留设置，请先备份 `%LOCALAPPDATA%\OpenLessDock\config.json`。OpenLess 主程序不受影响。
 
 ```powershell
-git clone https://github.com/Open-Less/openless-dock.git
-cd openless-dock
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-安装脚本会自动编译单文件至 `%LOCALAPPDATA%\OpenLessDock\OpenLessDock.exe`，配置当前用户开机自启与桌面设置快捷方式，并立即启动。
-
-### 零残留卸载（不写注册表，不动 OpenLess 本体）
-
-```powershell
-& "$env:LOCALAPPDATA\OpenLessDock\OpenLessDock.exe" --quit
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\OpenLessDock"
-Remove-Item -Force "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\OpenLessDock.lnk" -ErrorAction SilentlyContinue
-Remove-Item -Force "$env:USERPROFILE\Desktop\OpenLess Dock Settings.lnk" -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath "$env:LOCALAPPDATA\OpenLessDock" -Recurse -Force
+Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath("Startup")) "OpenLessDock.lnk") -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath("Desktop")) "OpenLess Dock Settings.lnk") -ErrorAction SilentlyContinue
 ```
 
 ---
@@ -135,16 +143,17 @@ Remove-Item -Force "$env:USERPROFILE\Desktop\OpenLess Dock Settings.lnk" -ErrorA
 配置位于 `%LOCALAPPDATA%\OpenLessDock\config.json`（修改文件自动热重载）：
 
 ```powershell
-OpenLessDock.exe              # 启动；若已在运行则唤起设置面板
-OpenLessDock.exe --settings   # 打开设置窗口
-OpenLessDock.exe --show       # 显示悬浮条
-OpenLessDock.exe --hide       # 隐藏悬浮条
-OpenLessDock.exe --toggle       # 切换显示 / 隐藏
-OpenLessDock.exe --toggle-pill  # 切换底部任务栏药丸
-OpenLessDock.exe --collapse     # 收起为贴边耳柄
-OpenLessDock.exe --expand       # 展开悬浮条
-OpenLessDock.exe --reload       # 热重载 config.json
-OpenLessDock.exe --quit         # 优雅退出
+$dock = "$env:LOCALAPPDATA\OpenLessDock\OpenLessDock.exe"
+& $dock                # 启动；若已在运行则唤起设置面板
+& $dock --settings     # 打开设置窗口
+& $dock --show         # 显示悬浮条
+& $dock --hide         # 隐藏悬浮条
+& $dock --toggle       # 切换显示 / 隐藏
+& $dock --toggle-pill  # 切换底部任务栏药丸
+& $dock --collapse     # 收起为贴边耳柄
+& $dock --expand       # 展开悬浮条
+& $dock --reload       # 热重载 config.json
+& $dock --quit         # 优雅退出
 ```
 
 关键字段（`schemaVersion: 4`）：`language`（`auto` / `zh-CN` / `en`）、`displayMode`（`always` / `auto`）、`voiceTriggerMode`（`toggle` / `hold`）、`orientation`（`vertical` / `horizontal`）、`sizePreset`（`compact` / `medium` / `large`）、`opacity`、`edgeSnap`、`idleDimEnabled`、`collapsed`、`showTaskbarToggle`。
@@ -164,8 +173,9 @@ OpenLessDock.exe --quit         # 优雅退出
 
 ## 常见问题
 
-- **对管理员权限（UAC）窗口无效**：受 Windows UIPI 隔离限制，普通权限浮窗无法向管理员权限窗口注入按键，常规软件（浏览器、聊天软件、Office、VS Code、OpenLess 等）均正常响应。
-- **不会干扰 OpenLess 官方胶囊**：独立进程运行，不改动 OpenLess 任何文件与配置。
+- **看不到悬浮条？** 如果屏幕边缘只剩一个小耳柄，点一下即可展开。如果已隐藏，点系统托盘里的 Dock 图标。使用「仅输入框」时先点记事本的编辑区，或通过桌面的 **OpenLess Dock Settings** 将「显示策略」改为「始终显示」。
+- **退格、回车能用，听写却没反应？** 这两个按键可以独立工作。先启动 OpenLess，核对[麦克风权限和语音识别配置](https://github.com/Open-Less/openless/blob/beta/USAGE.zh.md#首次配置)，再回到记事本试一次。
+- **只有某个应用不响应按键？** Windows 会阻止普通权限的 Dock 向以管理员身份运行的窗口发送按键。请先在普通权限的记事本中测试。
 
 ## 开源协议
 
