@@ -2,7 +2,7 @@
 
 > 面向 Windows 平板 / 二合一设备的轻量化、零侵入 [OpenLess](https://github.com/Open-Less/openless) 贴边悬浮触控条（`v0.1.0` · Windows 10/11 · ~110 KB 原生单文件 · GNU AGPL-3.0）
 
-[English](README.md) · **简体中文** · [产品规格](docs/SPEC.md) · [macOS 规划](macos/README.md) · [贡献指南](CONTRIBUTING.md)
+[English](README.md) · **简体中文** · [Android 版](android/README.md) · [产品规格](docs/SPEC.md) · [macOS 规划](macos/README.md) · [贡献指南](CONTRIBUTING.md)
 
 ![OpenLess Dock 在 Windows 11 26H2 平板桌面上的实拍效果（右侧贴边悬浮条 + 可选底部开关药丸）](docs/assets/desktop-win11.png)
 
@@ -84,6 +84,16 @@
 
 ---
 
+## Android 原生版（`android/` · Android 14 API 34 实机实测）
+
+基于 **Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService`** 实现，与 Windows 端共享同一套 `schemaVersion = 4` 配置契约、无阴影石墨悬浮条、`24×56dp` 零缝隙贴边悬浮耳、长按说话零拖移冲突、「仅输入框」自动显隐（兼容 Compose 虚拟语义树）及 OpenLess Intent 桥接协议（详见 [`android/README.md`](android/README.md)）：
+
+| 实测演练场与展开悬浮条 | `24×56dp` 零缝隙贴边悬浮耳 | 实时双语设置页（简体中文） |
+| :---: | :---: | :---: |
+| ![Android 14 实测演练场与展开悬浮条](docs/assets/android-sandbox-live.png) | ![Android 14 贴边悬浮耳实拍](docs/assets/android-collapsed-ear.png) | ![Android 14 简体中文设置页实拍](docs/assets/android-settings-zh-CN.png) |
+
+---
+
 ## 配套 OpenLess Fork 适配说明
 
 OpenLess Dock 在 Windows 上可直接配合官方 [OpenLess](https://github.com/Open-Less/openless)（`v2.0.4` / `v2.0.5+ GPUI`）零修改运行。为进一步打磨触屏桌面与即将到来的 Android 协同体验，我们同时维护了一个轻量适配分支 **[Adancurusul/openless](https://github.com/Adancurusul/openless)**（并向上游持续提交 PR）：
@@ -156,7 +166,7 @@ OpenLessDock.exe --quit         # 优雅退出
 | 平台 | 目录 | 状态 | 原生技术栈 |
 | --- | --- | --- | --- |
 | **Windows 10 / 11** | [`windows/`](windows/) | **已可用（`v0.1.0`）** | Win32 `WS_EX_NOACTIVATE` + `WM_POINTER` + `SendInput` + COM UIA3（内置 `csc.exe`，~110 KB） |
-| **Android 8+ (API 26+)** | *下一站* | **下一站（调研完成）** | Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService` + 可选 Shizuku / OpenLess 联动 |
+| **Android 8+ (API 26+)** | [`android/`](android/) | **已可用（Android 14 实测通过）** | Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService` + OpenLess Intent 桥接 |
 | **macOS 14+** | [`macos/`](macos/README.md) | 规划中 | Swift + AppKit `NSPanel`（`.nonactivatingPanel`）+ `NSStatusItem` + `CGEvent` + `AXUIElement` |
 | **Linux** | *待建* | 规划中 | Wayland `wlr-layer-shell` / X11 + OpenLess Fcitx5 / 虚拟输入 |
 

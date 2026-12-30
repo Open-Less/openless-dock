@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenLess Dock</string>
+    <string name="accessibility_service_label">OpenLess Dock 悬浮输入桥接</string>
+    <string name="accessibility_service_desc">为 OpenLess 悬浮触控条提供不抢焦点的退格、回车、撤回、语音润色与「仅输入框」自动显隐能力。</string>
+</resources>

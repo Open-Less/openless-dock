@@ -2,7 +2,7 @@
 
 > A lightweight, zero-intrusion floating touch dock for [OpenLess](https://github.com/Open-Less/openless) on Windows tablets & 2-in-1s (`v0.1.0` · Windows 10/11 · ~110 KB native · GNU AGPL-3.0)
 
-**English** · [简体中文](README.zh-CN.md) · [Spec](docs/SPEC.md) · [macOS Plan](macos/README.md) · [Contributing](CONTRIBUTING.md)
+**English** · [简体中文](README.zh-CN.md) · [Android](android/README.md) · [Spec](docs/SPEC.md) · [macOS Plan](macos/README.md) · [Contributing](CONTRIBUTING.md)
 
 ![OpenLess Dock live on a Windows 11 26H2 tablet desktop (right-edge dock + optional bottom toggle pill)](docs/assets/desktop-win11.png)
 
@@ -84,6 +84,16 @@ By default, OpenLess Dock anchors cleanly to the **system tray**, and the **bott
 
 ---
 
+## Android Companion (`android/` · Verified on Android 14 API 34)
+
+Native **Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService`** companion sharing the exact `schemaVersion = 4` config contract, shadowless matte-graphite capsule, flush `24×56dp` edge ear, Hold-to-Talk zero-drag policy, `"Text Input"` auto-visibility (including Jetpack Compose virtual semantics trees), and OpenLess Intent bridge ([`android/README.md`](android/README.md)):
+
+| Live Sandbox & Floating Dock | Flush `24×56dp` Edge Ear | Live Bilingual Settings (`EN`) |
+| :---: | :---: | :---: |
+| ![Android 14 Live Sandbox & Floating Dock](docs/assets/android-sandbox-live.png) | ![Android 14 Collapsed Edge Ear](docs/assets/android-collapsed-ear.png) | ![Android 14 English Settings](docs/assets/android-settings-en.png) |
+
+---
+
 ## Companion OpenLess Fork & Upstream PRs
 
 OpenLess Dock works out of the box with official [OpenLess](https://github.com/Open-Less/openless) (`v2.0.4` / `v2.0.5+ GPUI`) on Windows with zero modifications. To make the full tablet + mobile ecosystem even cleaner, we also maintain a lightweight companion fork at **[Adancurusul/openless](https://github.com/Adancurusul/openless)** and upstream improvements via PRs:
@@ -156,7 +166,7 @@ Key fields (`schemaVersion: 4`): `language` (`auto` / `zh-CN` / `en`), `displayM
 | Platform | Directory | Status | Native Stack |
 | --- | --- | --- | --- |
 | **Windows 10 / 11** | [`windows/`](windows/) | **Ready (`v0.1.0`)** | Win32 `WS_EX_NOACTIVATE` + `WM_POINTER` + `SendInput` + COM UIA3 (built-in `csc.exe`, ~110 KB) |
-| **Android 8+ (API 26+)** | *(next)* | **Next (Research Done)** | Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService` + optional Shizuku / OpenLess bridge |
+| **Android 8+ (API 26+)** | [`android/`](android/) | **Ready (Android 14 Verified)** | Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService` + OpenLess Intent bridge |
 | **macOS 14+** | [`macos/`](macos/README.md) | Planned | Swift + AppKit `NSPanel` (`.nonactivatingPanel`) + `NSStatusItem` + `CGEvent` + `AXUIElement` |
 | **Linux** | *(planned)* | Planned | Wayland `wlr-layer-shell` / X11 + OpenLess Fcitx5 / virtual input |
 
