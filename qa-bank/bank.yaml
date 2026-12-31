@@ -1,11 +1,11 @@
 schema_version: 1
 journeys:
 - id: android-jvm-regression-suite
-  title: Android 31-test JVM regression suite (sender auth, session monotonicity, verified undo, logical cursor, polish guards)
+  title: Android 40-test JVM regression suite (sender auth, session monotonicity, verified undo, logical cursor, polish guards)
   surface: unit
-  cmd: GRADLE_RO_DEP_CACHE=/config/.gradle/caches GRADLE_USER_HOME=/tmp/gradle-qa-home ANDROID_HOME=/config/android-sdk /config/tools/gradle-8.11.1/bin/gradle -p android --project-cache-dir /tmp/gradle-proj-cache --offline --no-daemon --console=plain testDebugUnitTest --rerun
+  cmd: GRADLE_RO_DEP_CACHE=/config/.gradle/caches GRADLE_USER_HOME=/tmp/gradle-qa-home ANDROID_HOME=/config/android-sdk /config/tools/gradle-8.11.1/bin/gradle -p android --project-cache-dir /tmp/gradle-proj-cache --offline --no-daemon --max-workers=1 -Dorg.gradle.jvmargs="-Xmx512m -XX:MaxMetaspaceSize=256m -XX:+UseSerialGC -Dfile.encoding=UTF-8" --console=plain testDebugUnitTest --rerun
   script: null
-  timeout_secs: 160
+  timeout_secs: 360
   retries: 0
   tags:
   - unit
