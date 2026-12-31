@@ -88,6 +88,7 @@ journeys:
     - F-4562397d80c4
     - F-b423659c323d
     - F-49486616351c
+    - F-8fb49ae129df
     mutant_patch: qa-bank/mutants/a11y_safety_regression.patch
 - id: android-overlay-lifecycle-mutant-gate
   title: Overlay deferred-STOP flush and teardown hold-cancellation mutant falsification gate
@@ -110,6 +111,7 @@ journeys:
     - F-c41dff683ee1
     - F-6b6159c9c4a8
     - F-2ce35cd68b5d
+    - F-2a70b7da224e
     mutant_patch: qa-bank/mutants/overlay_teardown_regression.patch
 - id: android-manifest-permission-mutant-gate
   title: AndroidManifest receiver signature-permission mutant falsification gate
@@ -188,4 +190,5 @@ journeys:
     - F-67d608737ae0
     - F-769a36c74db3
     - F-cd6174c6b15b
+    - F-347c78b325ab
     mutant_patch: qa-bank/mutants/session_id_collision_regression.patch

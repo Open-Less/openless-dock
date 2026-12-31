@@ -487,10 +487,8 @@ class DockOverlayService : Service() {
                 true
             }
             CompanionLinkMode.OfficialInterop -> {
-                when (DockAccessibilityService.triggerOfficialOpenLessVoice()) {
-                    OfficialVoiceTriggerResult.TriggeredOverlay,
-                    OfficialVoiceTriggerResult.TriggeredIme,
-                    -> {
+                when (DockAccessibilityService.startOfficialOpenLessImeHold()) {
+                    OfficialVoiceTriggerResult.TriggeredIme -> {
                         activeInteropHold = true
                         OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Recording)
                         true
@@ -499,10 +497,11 @@ class DockOverlayService : Service() {
                         showShortToast(DockStrings.t("toast.a11yNeeded", currentConfig.language))
                         false
                     }
+                    OfficialVoiceTriggerResult.TriggeredOverlay,
                     OfficialVoiceTriggerResult.OpenLessUiNotActive,
                     OfficialVoiceTriggerResult.AlreadyStopped,
                     -> {
-                        showShortToast(DockStrings.t("toast.openLessUiNeeded", currentConfig.language))
+                        showShortToast(DockStrings.t("toast.openLessHoldNeedsIme", currentConfig.language))
                         false
                     }
                 }
@@ -556,27 +555,23 @@ class DockOverlayService : Service() {
                 OpenLessAndroidBridge.cancelActiveSession(this)
             }
             CompanionLinkMode.OfficialInterop -> {
-                val cancelRes = DockAccessibilityService.cancelOfficialOpenLessVoice()
-                if (cancelRes == OfficialVoiceTriggerResult.TriggeredIme) {
-                    activeInteropHold = false
-                    OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
-                } else if (activeInteropHold || OpenLessAndroidBridge.dictationState.value == DictationState.Recording) {
-                    // Overlay-bubble recording (hold or tap-toggle) has no dedicated IME cancel node;
-                    // stop the active recording safely (never clicking when already Idle) and retain
-                    // ownership if stop fails.
-                    when (DockAccessibilityService.stopOfficialOpenLessVoice()) {
-                        OfficialVoiceTriggerResult.TriggeredOverlay,
-                        OfficialVoiceTriggerResult.TriggeredIme,
-                        OfficialVoiceTriggerResult.AlreadyStopped,
-                        -> {
-                            activeInteropHold = false
-                            OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
-                        }
-                        OfficialVoiceTriggerResult.OpenLessUiNotActive,
-                        OfficialVoiceTriggerResult.AccessibilityNotRunning,
-                        -> {
-                            Log.w(TAG, "OFFICIAL_INTEROP_CANCEL failed; keeping active recording state intact")
-                        }
+                // Strictly invoke dedicated IME cancel; NEVER click normal STOP/finish controls
+                // (which would commit text instead of discarding it). If no IME cancel node exists,
+                // keep state honest and inform the user.
+                when (DockAccessibilityService.cancelOfficialOpenLessVoice()) {
+                    OfficialVoiceTriggerResult.TriggeredIme -> {
+                        activeInteropHold = false
+                        OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                    }
+                    OfficialVoiceTriggerResult.AccessibilityNotRunning -> {
+                        showShortToast(DockStrings.t("toast.a11yNeeded", currentConfig.language))
+                    }
+                    OfficialVoiceTriggerResult.TriggeredOverlay,
+                    OfficialVoiceTriggerResult.OpenLessUiNotActive,
+                    OfficialVoiceTriggerResult.AlreadyStopped,
+                    -> {
+                        showShortToast(DockStrings.t("toast.openLessCancelNeedsIme", currentConfig.language))
+                        Log.w(TAG, "OFFICIAL_INTEROP_CANCEL unavailable without OpenLess IME cancel button")
                     }
                 }
             }

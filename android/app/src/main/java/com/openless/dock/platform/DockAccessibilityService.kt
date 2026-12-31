@@ -554,9 +554,32 @@ class DockAccessibilityService : AccessibilityService() {
         return ok
     }
 
+    fun executeStartOfficialOpenLessImeHold(): OfficialVoiceTriggerResult {
+        // Hold-to-Talk in OfficialInterop strictly requires OpenLess IME so we can observe live
+        // Idle/Recording state and expose an explicit Cancel button (the stateless overlay bubble
+        // is toggle-only and supports Tap Toggle cleanly without hold ambiguity).
+        findOfficialOpenLessImeNode(wantCancel = false)?.let { imeBtn ->
+            val currentImeState = OfficialInteropStateParser.parseImeVoiceContentDescription(
+                imeBtn.contentDescription?.toString(),
+            )
+            if (currentImeState != DictationState.Idle) {
+                Log.i(TAG, "OFFICIAL_INTEROP_HOLD_START target=ime busy_state=$currentImeState")
+                return OfficialVoiceTriggerResult.OpenLessUiNotActive
+            }
+            val ok = runCatching { imeBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            if (ok) {
+                Log.i(TAG, "OFFICIAL_INTEROP_HOLD_START target=ime ok=true")
+                return OfficialVoiceTriggerResult.TriggeredIme
+            }
+        }
+        Log.i(TAG, "OFFICIAL_INTEROP_HOLD_START target=none")
+        return OfficialVoiceTriggerResult.OpenLessUiNotActive
+    }
+
     fun executeStopOfficialOpenLessVoice(): OfficialVoiceTriggerResult {
-        // 1. When OpenLess IME is visible, verify it is genuinely in Recording state before clicking
-        // so releasing a hold never accidentally starts a new recording if OpenLess already stopped.
+        // Strictly inspect live OpenLess IME voice state before clicking; NEVER click the
+        // stateless floating overlay bubble on release so a hold release can never restart an
+        // already-stopped dictation session.
         findOfficialOpenLessImeNode(wantCancel = false)?.let { imeBtn ->
             val currentImeState = OfficialInteropStateParser.parseImeVoiceContentDescription(
                 imeBtn.contentDescription?.toString(),
@@ -569,18 +592,6 @@ class DockAccessibilityService : AccessibilityService() {
             if (ok) {
                 Log.i(TAG, "OFFICIAL_INTEROP_STOP target=ime ok=true")
                 return OfficialVoiceTriggerResult.TriggeredIme
-            }
-        }
-        // 2. For floating-bubble-only interop, only stop if our tracked state is still Recording.
-        if (OpenLessAndroidBridge.dictationState.value != DictationState.Recording) {
-            Log.i(TAG, "OFFICIAL_INTEROP_STOP target=overlay already_idle")
-            return OfficialVoiceTriggerResult.AlreadyStopped
-        }
-        findOfficialOpenLessOverlayNode()?.let { overlayNode ->
-            val ok = runCatching { overlayNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
-            if (ok) {
-                Log.i(TAG, "OFFICIAL_INTEROP_STOP target=overlay ok=true")
-                return OfficialVoiceTriggerResult.TriggeredOverlay
             }
         }
         Log.i(TAG, "OFFICIAL_INTEROP_STOP target=none")
@@ -776,6 +787,10 @@ class DockAccessibilityService : AccessibilityService() {
 
         fun triggerOfficialOpenLessVoice(): OfficialVoiceTriggerResult =
             activeInstance?.executeTriggerOfficialOpenLessVoice()
+                ?: OfficialVoiceTriggerResult.AccessibilityNotRunning
+
+        fun startOfficialOpenLessImeHold(): OfficialVoiceTriggerResult =
+            activeInstance?.executeStartOfficialOpenLessImeHold()
                 ?: OfficialVoiceTriggerResult.AccessibilityNotRunning
 
         fun stopOfficialOpenLessVoice(): OfficialVoiceTriggerResult =

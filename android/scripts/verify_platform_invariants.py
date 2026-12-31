@@ -69,8 +69,8 @@ def check_bridge_security() -> None:
     assert "if (ownerIsLocal && latestLocalSessionId > 0L && state != DictationState.Idle)" in bridge_src, (
         "Unversioned broadcasts must never advance or terminate an active locally-versioned session"
     )
-    assert "hasRegisteredBridgeReceiver" in bridge_src and "queryBroadcastReceivers" in bridge_src, (
-        "SignedBridge verification and dispatch must confirm a registered receiver in com.openless.app"
+    assert "hasRegisteredBridgeReceiver" in bridge_src and "queryBroadcastReceivers" in bridge_src and "checkPermission(PERMISSION_DOCK_BRIDGE, OPENLESS_PACKAGE) != PackageManager.PERMISSION_GRANTED" in bridge_src, (
+        "SignedBridge verification and dispatch must confirm BOTH DOCK_BRIDGE permission grant and an enabled receiver in com.openless.app"
     )
     m_stop_hold = re.search(r"fun stopDictationForHold\(.*?\n    \}", bridge_src, re.S)
     assert m_stop_hold is not None and "activeHoldSessionIdOrNull()" in m_stop_hold.group(0) and "tracker.endHold()" in m_stop_hold.group(0), (
@@ -122,6 +122,10 @@ def check_a11y_safety() -> None:
     assert "fun executeStopOfficialOpenLessVoice()" in a11y_src and "OfficialVoiceTriggerResult.AlreadyStopped" in a11y_src, (
         "OfficialInterop hold release must verify Recording state before clicking so it never restarts dictation"
     )
+    m_stop_official = re.search(r"fun executeStopOfficialOpenLessVoice\(\).*?(?=\n    fun |\n    private fun )", a11y_src, re.S)
+    assert m_stop_official is not None and "findOfficialOpenLessOverlayNode()" not in m_stop_official.group(0), (
+        "executeStopOfficialOpenLessVoice must strictly verify live OpenLess IME state and never click the stateless overlay bubble"
+    )
     assert "DockOverlayService.isOverlayAttachedLive" in a11y_src, (
         "Soft-keyboard suppression must require actual successful overlay attachment, not merely service active"
     )
@@ -168,8 +172,8 @@ def check_overlay_lifecycle() -> None:
         "stopVoiceHoldAcrossModes must call stopOfficialOpenLessVoice() instead of unconditional triggerOfficialOpenLessVoice()"
     )
     m_cancel_modes = re.search(r"private fun cancelVoiceAcrossModes\(\).*?\n    \}", overlay_src, re.S)
-    assert m_cancel_modes is not None and "else if (activeInteropHold || OpenLessAndroidBridge.dictationState.value == DictationState.Recording)" in m_cancel_modes.group(0), (
-        "cancelVoiceAcrossModes must handle both hold-started and toggle-started OfficialInterop bubble recordings when IME cancel is absent"
+    assert m_cancel_modes is not None and "stopOfficialOpenLessVoice()" not in m_cancel_modes.group(0) and "toast.openLessCancelNeedsIme" in m_cancel_modes.group(0), (
+        "cancelVoiceAcrossModes must never invoke normal STOP/finish when IME cancel is absent"
     )
 
 

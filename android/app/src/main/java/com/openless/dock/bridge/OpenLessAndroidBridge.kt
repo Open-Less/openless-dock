@@ -323,18 +323,26 @@ object OpenLessAndroidBridge {
         else -> CompanionLinkMode.Standalone
     }
 
-    fun hasRegisteredBridgeReceiver(context: Context, action: String = ACTION_DOCK_TOGGLE): Boolean = try {
-        val pm = context.packageManager
-        val probe = Intent(action).setPackage(OPENLESS_PACKAGE)
-        val receivers = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.queryBroadcastReceivers(probe, PackageManager.ResolveInfoFlags.of(0))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.queryBroadcastReceivers(probe, 0)
+    fun hasRegisteredBridgeReceiver(context: Context, action: String = ACTION_DOCK_TOGGLE): Boolean {
+        return try {
+            val pm = context.packageManager
+            if (pm.checkPermission(PERMISSION_DOCK_BRIDGE, OPENLESS_PACKAGE) != PackageManager.PERMISSION_GRANTED) {
+                return false
+            }
+            val probe = Intent(action).setPackage(OPENLESS_PACKAGE)
+            val receivers = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryBroadcastReceivers(probe, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryBroadcastReceivers(probe, 0)
+            }
+            receivers.any { info ->
+                val ai = info.activityInfo
+                ai != null && ai.packageName == OPENLESS_PACKAGE && ai.enabled
+            }
+        } catch (_: Throwable) {
+            false
         }
-        receivers.isNotEmpty()
-    } catch (_: Throwable) {
-        false
     }
 
     fun isVerifiedCompanionInstalled(context: Context): Boolean = try {

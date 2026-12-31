@@ -92,6 +92,8 @@ object DockStrings {
         "toast.a11yNeeded" to "请先在系统设置开启 OpenLess Dock 无障碍服务",
         "toast.openLessNotFound" to "未检测到 OpenLess，已使用本地演示状态",
         "toast.openLessUiNeeded" to "请先打开 OpenLess 开启悬浮球，或启用 OpenLess 键盘",
+        "toast.openLessHoldNeedsIme" to "官方悬浮球仅支持短按切换；长按说话需先切到 OpenLess 键盘",
+        "toast.openLessCancelNeedsIme" to "官方悬浮球暂不支持取消，请直接点语音键结束",
         "toast.polishNoKey" to "未连接 OpenLess 且未配置运行时测试 API",
         "toast.polishDone" to "已完成 AI 润色替换",
     )
@@ -181,6 +183,8 @@ object DockStrings {
         "toast.a11yNeeded" to "Enable OpenLess Dock Accessibility Service first",
         "toast.openLessNotFound" to "OpenLess not installed; running standalone demo state",
         "toast.openLessUiNeeded" to "Open OpenLess and enable its overlay or keyboard first",
+        "toast.openLessHoldNeedsIme" to "Official bubble supports Tap Toggle; switch to OpenLess Keyboard for Hold-to-Talk",
+        "toast.openLessCancelNeedsIme" to "Official bubble has no Cancel button; tap Voice to stop",
         "toast.polishNoKey" to "OpenLess not found and no runtime test API configured",
         "toast.polishDone" to "AI polish applied",
     )
