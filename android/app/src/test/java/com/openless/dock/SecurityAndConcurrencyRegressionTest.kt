@@ -34,9 +34,10 @@ class SecurityAndConcurrencyRegressionTest {
         val myUid = 10192
         val attackerUid = 10255
 
-        // Commands allowed ONLY in debug from self/shell/root
+        // Commands allowed ONLY in debug from self/shell/root — unknown UID (-1) is ALWAYS rejected
         assertFalse(BridgeSenderAuth.isAuthorizedCommandSender(isDebugBuild = false, sentFromUid = myUid, myUid = myUid))
         assertFalse(BridgeSenderAuth.isAuthorizedCommandSender(isDebugBuild = true, sentFromUid = attackerUid, myUid = myUid))
+        assertFalse(BridgeSenderAuth.isAuthorizedCommandSender(isDebugBuild = true, sentFromUid = -1, myUid = myUid))
         assertTrue(BridgeSenderAuth.isAuthorizedCommandSender(isDebugBuild = true, sentFromUid = Process.SHELL_UID, myUid = myUid))
 
         // State updates reject attacker UID even if package name is missing or signature mismatched
@@ -437,10 +438,11 @@ class SecurityAndConcurrencyRegressionTest {
         val recovery = PendingTerminationTracker(maxAutoRetries = 3)
         assertFalse(recovery.hasPending())
 
-        // Failed STOP arms STOP_HOLD and schedules exponential backoff retries
-        recovery.arm(PendingCompanionAction.STOP_HOLD)
+        // Failed STOP arms STOP_HOLD bound to session 7 and schedules exponential backoff retries
+        recovery.arm(PendingCompanionAction.STOP_HOLD, targetSessionId = 7L)
         assertTrue(recovery.hasPending())
         assertEquals(PendingCompanionAction.STOP_HOLD, recovery.pendingAction)
+        assertEquals(7L, recovery.targetSessionId)
         assertEquals(300L, recovery.nextRetryDelayMs())
         assertEquals(600L, recovery.nextRetryDelayMs())
         assertEquals(1200L, recovery.nextRetryDelayMs())
@@ -449,19 +451,27 @@ class SecurityAndConcurrencyRegressionTest {
         assertTrue(recovery.hasPending())
         assertEquals(PendingCompanionAction.STOP_HOLD, recovery.pendingAction)
 
-        // External Processing satisfies STOP_HOLD cleanly
-        assertTrue(recovery.clearIfExternalStateSatisfies(DictationState.Processing))
+        // External Processing for exact session 7 satisfies STOP_HOLD cleanly
+        assertTrue(recovery.clearIfExternalStateSatisfies(DictationState.Processing, incomingSessionId = 7L))
         assertFalse(recovery.hasPending())
 
-        // CANCEL supersedes STOP and is NEVER downgraded by STOP or satisfied by Processing alone
-        recovery.arm(PendingCompanionAction.STOP_HOLD)
-        recovery.arm(PendingCompanionAction.CANCEL_SESSION)
+        // CANCEL supersedes STOP for same session and is NEVER downgraded by STOP or satisfied by Processing alone
+        recovery.arm(PendingCompanionAction.STOP_HOLD, targetSessionId = 9L)
+        recovery.arm(PendingCompanionAction.CANCEL_SESSION, targetSessionId = 9L)
         assertEquals(PendingCompanionAction.CANCEL_SESSION, recovery.pendingAction)
-        recovery.arm(PendingCompanionAction.STOP_HOLD)
+        assertEquals(9L, recovery.targetSessionId)
+        recovery.arm(PendingCompanionAction.STOP_HOLD, targetSessionId = 9L)
         assertEquals(PendingCompanionAction.CANCEL_SESSION, recovery.pendingAction)
-        assertFalse(recovery.clearIfExternalStateSatisfies(DictationState.Processing))
+        assertFalse(recovery.clearIfExternalStateSatisfies(DictationState.Processing, incomingSessionId = 9L))
         assertTrue(recovery.hasPending())
-        assertTrue(recovery.clearIfExternalStateSatisfies(DictationState.Idle))
+        assertTrue(recovery.clearIfExternalStateSatisfies(DictationState.Idle, incomingSessionId = 9L))
         assertFalse(recovery.hasPending())
+
+        // A newer externally-initiated recording (session 12) supersedes a pending cancel for session 9
+        // so stale deferred recovery can NEVER terminate the replacement companion session
+        recovery.arm(PendingCompanionAction.CANCEL_SESSION, targetSessionId = 9L)
+        assertTrue(recovery.clearIfSupersededBySession(incomingSessionId = 12L, isExternalOwner = true))
+        assertFalse(recovery.hasPending())
+        assertEquals(0L, recovery.targetSessionId)
     }
 }

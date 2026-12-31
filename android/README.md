@@ -82,9 +82,11 @@ adb shell am start -n com.openless.dock/.ui.MainActivity --es tab sandbox
 ### Debug Broadcast Control (`adb` CLI Parity)
 
 ```bash
-adb shell am broadcast -n com.openless.dock/.bridge.DockCommandReceiver \
+adb shell am broadcast -n com.openless.dock/.bridge.DockDebugCommandReceiver \
   -a com.openless.dock.action.COMMAND --es cmd "collapse"
 ```
+
+> `DockDebugCommandReceiver` is merged only into debug builds (`src/debug/AndroidManifest.xml`) and guarded by `android.permission.DUMP` + API 34+ `sentFromUid` (`SHELL_UID`/`ROOT_UID`/`myUid`), while `DockCommandReceiver` remains strictly gated by the signature-level `com.openless.dock.permission.DOCK_BRIDGE` permission for same-key companion broadcasts.
 
 Supported commands: `show`, `hide`, `toggle`, `collapse`, `expand`, `mode_hold`, `mode_toggle`, `display_auto`, `display_always`, `lang_en`, `lang_zh`, `enable_all_buttons`.
 

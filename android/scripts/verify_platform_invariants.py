@@ -52,6 +52,19 @@ def check_bridge_security() -> None:
     assert "if (!BuildConfig.DEBUG) return" in recv_src, (
         "ACTION_COMMAND must be strictly disabled in release builds"
     )
+    assert "if (senderUid < 0 || !BridgeSenderAuth.isAuthorizedCommandSender(" in recv_src, (
+        "API 34+ ACTION_COMMAND must strictly reject unknown sender UID (-1)"
+    )
+    assert "class DockDebugCommandReceiver" in recv_src, (
+        "Debug CLI must expose DockDebugCommandReceiver for non-root adb shell delivery"
+    )
+    debug_manifest = ET.fromstring(read(ROOT / "app" / "src" / "debug" / "AndroidManifest.xml"))
+    debug_app = debug_manifest.find("application")
+    assert debug_app is not None, "Missing <application> in src/debug/AndroidManifest.xml"
+    debug_receivers = debug_app.findall("receiver")
+    assert len(debug_receivers) == 1 and debug_receivers[0].attrib.get(f"{ANDROID_NS}permission") == "android.permission.DUMP", (
+        "Debug manifest must declare DockDebugCommandReceiver guarded by android.permission.DUMP"
+    )
 
     bridge_src = read(JAVA / "bridge" / "OpenLessAndroidBridge.kt")
     assert "checkSignatures(context.packageName, OPENLESS_PACKAGE) == PackageManager.SIGNATURE_MATCH" in bridge_src, (
@@ -91,6 +104,17 @@ def check_bridge_security() -> None:
     )
     assert "fun onOverlayTeardown(" in bridge_src and "recoveryHandler" in bridge_src, (
         "OpenLessAndroidBridge must support process-scoped recovery surviving DockOverlayService teardown"
+    )
+    assert "fun clearIfSupersededBySession(" in bridge_src and "retryTargetSessionId" in bridge_src, (
+        "Deferred recovery must bind to a targetSessionId and abort if superseded by a newer companion session"
+    )
+    m_start_hold = re.search(r"fun startDictationForHold\(.*?\n    \}", bridge_src, re.S)
+    assert m_start_hold is not None and "tracker.hasActiveHold() || recoveryTracker.hasPending()" in m_start_hold.group(0) and "clearOnConfirmedSuccess()" not in m_start_hold.group(0), (
+        "startDictationForHold must never wipe pending termination recovery before acquiring a hold"
+    )
+    m_toggle = re.search(r"fun toggleDictation\(.*?\n    \}", bridge_src, re.S)
+    assert m_toggle is not None and "armAndScheduleRecovery(appCtx, PendingCompanionAction.STOP_HOLD" in m_toggle.group(0), (
+        "toggleDictation must arm recovery when stopping an active companion recording fails"
     )
 
 
@@ -135,6 +159,9 @@ def check_a11y_safety() -> None:
     assert "officialHoldRecovery" in a11y_src and "flushPendingOfficialHoldActionIfReady" in a11y_src and "hasActiveOfficialImeHold" in a11y_src, (
         "DockAccessibilityService must retain official IME hold ownership and flush deferred STOP/CANCEL across overlay teardown"
     )
+    assert "abortPendingPolishCompletion(" in a11y_src and "completePendingPolishOnce(" in a11y_src, (
+        "DockAccessibilityService must notify pending runtime polish completion on teardown/unbind so overlay never strands in Processing"
+    )
     assert "DockOverlayService.isOverlayAttachedLive" in a11y_src, (
         "Soft-keyboard suppression must require actual successful overlay attachment, not merely service active"
     )
@@ -173,6 +200,9 @@ def check_overlay_lifecycle() -> None:
     )
     assert "if (stopVoiceHoldAcrossModes(fromTeardown = true))" in destroy_body, (
         "onDestroy must only clear pendingDeferredHoldStop after STOP succeeds, never preemptively"
+    )
+    assert "DockAccessibilityService.isRunning.collectLatest" in overlay_src, (
+        "DockOverlayService must clear stranded inFlightPolishOpId if AccessibilityService stops"
     )
     assert "OpenLessAndroidBridge.stopDictationForHold(this)" in overlay_src and "OpenLessAndroidBridge.cancelActiveSession(this)" in overlay_src, (
         "Overlay lifecycle helpers must still delegate SignedBridge hold stop/cancel to OpenLessAndroidBridge"

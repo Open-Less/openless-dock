@@ -13,7 +13,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Signature-level permission gating companion bridge broadcasts (adb shell & same-key OpenLess companion only) -->
+    <!-- Signature-level permission gating same-key OpenLess companion bridge broadcasts
+         (adb shell debug CLI uses debug-only DockDebugCommandReceiver guarded by android.permission.DUMP) -->
     <permission
         android:name="com.openless.dock.permission.DOCK_BRIDGE"
         android:protectionLevel="signature" />

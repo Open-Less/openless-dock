@@ -129,6 +129,8 @@ class DockAccessibilityService : AccessibilityService() {
     private val undoStack = VerifiedUndoStack(maxEntries = 24)
     private val editRevision = AtomicLong(0L)
     private val activePolishOpId = AtomicLong(0L)
+    private val polishCompletionLock = Any()
+    private var activePolishCompletion: Pair<Long, (Long, Boolean, String?) -> Unit>? = null
 
     private var lastEditorIdentity: String? = null
     private var pendingSelectionRunnable: Runnable? = null
@@ -199,10 +201,14 @@ class DockAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         restoreSoftKeyboardIfOwned()
+        activePolishOpId.incrementAndGet()
+        abortPendingPolishCompletion("interrupted")
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         restoreSoftKeyboardIfOwned()
+        activePolishOpId.incrementAndGet()
+        abortPendingPolishCompletion("unbound")
         return super.onUnbind(intent)
     }
 
@@ -212,6 +218,7 @@ class DockAccessibilityService : AccessibilityService() {
             activeInstance = null
         }
         activePolishOpId.incrementAndGet()
+        abortPendingPolishCompletion("service_destroyed")
         mainHandler.removeCallbacksAndMessages(null)
         officialRecoveryScheduled = false
         pendingSelectionRunnable = null
@@ -793,6 +800,29 @@ class DockAccessibilityService : AccessibilityService() {
 
     fun cancelInFlightPolish() {
         activePolishOpId.incrementAndGet()
+        abortPendingPolishCompletion("cancelled")
+    }
+
+    private fun completePendingPolishOnce(opId: Long, ok: Boolean, detail: String?) {
+        val callback = synchronized(polishCompletionLock) {
+            val current = activePolishCompletion
+            if (current != null && current.first == opId) {
+                activePolishCompletion = null
+                current.second
+            } else {
+                null
+            }
+        }
+        callback?.invoke(opId, ok, detail)
+    }
+
+    private fun abortPendingPolishCompletion(reason: String) {
+        val pending = synchronized(polishCompletionLock) {
+            val current = activePolishCompletion
+            activePolishCompletion = null
+            current
+        } ?: return
+        runCatching { pending.second(pending.first, false, reason) }
     }
 
     /**
@@ -831,23 +861,28 @@ class DockAccessibilityService : AccessibilityService() {
         val opId = activePolishOpId.incrementAndGet()
         val snapshotRevision = editRevision.get()
         val preCursor = if (selEnd in 0..snapshotText.length) selEnd else snapshotText.length
+        abortPendingPolishCompletion("superseded")
+        synchronized(polishCompletionLock) {
+            activePolishCompletion = opId to onComplete
+        }
 
         polishExecutor.execute {
             // Check cancellation/supersession BEFORE transmitting any editor text over HTTPS
             if (activeInstance !== this@DockAccessibilityService || activePolishOpId.get() != opId) {
+                mainHandler.post { completePendingPolishOnce(opId, false, "cancelled") }
                 return@execute
             }
             val result = DeepSeekPolishClient.polishBlocking(targetSlice)
             mainHandler.post {
                 if (activeInstance !== this@DockAccessibilityService || activePolishOpId.get() != opId) {
-                    onComplete(opId, false, "cancelled")
+                    completePendingPolishOnce(opId, false, "cancelled")
                     return@post
                 }
                 result.fold(
                     onSuccess = { polished ->
                         val liveNode = findFocusedEditableNode()
                         if (liveNode == null) {
-                            onComplete(opId, false, "focus_lost")
+                            completePendingPolishOnce(opId, false, "focus_lost")
                             return@fold
                         }
                         val liveEditorId = buildEditorIdentity(liveNode)
@@ -862,7 +897,7 @@ class DockAccessibilityService : AccessibilityService() {
                             )
                         ) {
                             Log.w(TAG, "A11Y_ACTION polish aborted: target field or text changed in flight")
-                            onComplete(opId, false, "stale_target")
+                            completePendingPolishOnce(opId, false, "stale_target")
                             return@fold
                         }
 
@@ -876,11 +911,11 @@ class DockAccessibilityService : AccessibilityService() {
                             undoStack.pushCommittedEdit(snapshotText, preCursor, edit.text)
                         }
                         Log.i(TAG, "A11Y_ACTION polish ok=$applied len=${liveText.length}->${edit.text.length}")
-                        onComplete(opId, applied, if (applied) polished else "apply_failed")
+                        completePendingPolishOnce(opId, applied, if (applied) polished else "apply_failed")
                     },
                     onFailure = { err ->
                         Log.w(TAG, "A11Y_ACTION polish failed: ${err.message}")
-                        onComplete(opId, false, err.message)
+                        completePendingPolishOnce(opId, false, err.message)
                     },
                 )
             }

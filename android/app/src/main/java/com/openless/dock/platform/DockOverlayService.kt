@@ -149,6 +149,22 @@ class DockOverlayService : Service() {
                 rebuildAndSyncOverlay(animateSnap = false)
             }
         }
+        serviceScope.launch {
+            DockAccessibilityService.isRunning.collectLatest { running ->
+                if (!running && inFlightPolishOpId != 0L) {
+                    inFlightPolishOpId = 0L
+                    if (polishOwnedProcessingState &&
+                        !OpenLessAndroidBridge.hasActiveHold() &&
+                        OpenLessAndroidBridge.dictationState.value == DictationState.Processing
+                    ) {
+                        polishOwnedProcessingState = false
+                        OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
+                    } else {
+                        polishOwnedProcessingState = false
+                    }
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -494,10 +510,7 @@ class DockOverlayService : Service() {
         return when (OpenLessAndroidBridge.detectLinkMode(this)) {
             CompanionLinkMode.SignedBridge,
             CompanionLinkMode.Standalone,
-            -> {
-                OpenLessAndroidBridge.startDictationForHold(this)
-                true
-            }
+            -> OpenLessAndroidBridge.startDictationForHold(this)
             CompanionLinkMode.OfficialInterop -> {
                 when (DockAccessibilityService.startOfficialOpenLessImeHold()) {
                     OfficialVoiceTriggerResult.TriggeredIme -> {

@@ -90,6 +90,7 @@ journeys:
     - F-49486616351c
     - F-8fb49ae129df
     - F-72497dd1eeba
+    - F-d5796d0ccbe2
     mutant_patch: qa-bank/mutants/a11y_safety_regression.patch
 - id: android-overlay-lifecycle-mutant-gate
   title: Overlay deferred-STOP flush and teardown hold-cancellation mutant falsification gate
@@ -115,6 +116,7 @@ journeys:
     - F-2a70b7da224e
     - F-8073e61e9b61
     - F-72497dd1eeba
+    - F-d5796d0ccbe2
     mutant_patch: qa-bank/mutants/overlay_teardown_regression.patch
 - id: android-manifest-permission-mutant-gate
   title: AndroidManifest receiver signature-permission mutant falsification gate
@@ -133,6 +135,7 @@ journeys:
     finding_ids:
     - F-d9a55e687239
     - F-f239f23348a9
+    - F-b46a16ccc3da
     mutant_patch: qa-bank/mutants/manifest_permission_regression.patch
 - id: android-receiver-auth-mutant-gate
   title: DockCommandReceiver anti-squatting sender-auth mutant falsification gate
@@ -151,6 +154,8 @@ journeys:
     finding_ids:
     - F-6a4a30257bf1
     - F-38505d48fe91
+    - F-b46a16ccc3da
+    - F-4ad389c28c97
     mutant_patch: qa-bank/mutants/receiver_auth_regression.patch
 - id: probe-cancel-fallback
   title: Verify cancel path never delegates to voice trigger
@@ -196,4 +201,7 @@ journeys:
     - F-347c78b325ab
     - F-8073e61e9b61
     - F-1e9a672c1cd4
+    - F-f6eb087ef35c
+    - F-67a51c9498a2
+    - F-7a3429b9850a
     mutant_patch: qa-bank/mutants/session_id_collision_regression.patch
