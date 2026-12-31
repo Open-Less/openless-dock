@@ -389,15 +389,27 @@ class SecurityAndConcurrencyRegressionTest {
         assertEquals(localHoldId, tracker.endHold())
         assertEquals(DictationState.Processing, tracker.state)
 
-        // Stale unversioned Idle(0) must not terminate a newly started locally-versioned toggle Recording
+        // Stale unversioned Processing(0) or Idle(0) must NEVER terminate a locally-versioned Recording
         tracker.applyExternalState("idle", incomingSessionId = localHoldId)
         val (toggleBId, toggleState) = tracker.toggle()
         assertEquals(DictationState.Recording, toggleState)
+        assertFalse(tracker.applyExternalState("processing", incomingSessionId = 0L))
         assertFalse(tracker.applyExternalState("idle", incomingSessionId = 0L))
         assertEquals(DictationState.Recording, tracker.state)
         assertTrue(tracker.applyExternalState("recording", incomingSessionId = toggleBId))
+        assertTrue(tracker.applyExternalState("processing", incomingSessionId = toggleBId))
+        assertFalse(tracker.applyExternalState("idle", incomingSessionId = 0L))
         assertTrue(tracker.applyExternalState("idle", incomingSessionId = toggleBId))
         assertEquals(DictationState.Idle, tracker.state)
+
+        // Peeking activeHoldSessionIdOrNull does not drop ownership before STOP dispatch succeeds
+        val holdC = tracker.beginHold()
+        assertNotNull(holdC)
+        assertEquals(holdC, tracker.activeHoldSessionIdOrNull())
+        assertTrue(tracker.hasActiveHold())
+        assertEquals(holdC, tracker.endHold())
+        assertNull(tracker.activeHoldSessionIdOrNull())
+        assertFalse(tracker.hasActiveHold())
     }
 
     @Test

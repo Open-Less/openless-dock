@@ -107,6 +107,8 @@ journeys:
     - F-ee6f2a36df10
     - F-b7ab38c0e4bf
     - F-17e7764e6691
+    - F-c41dff683ee1
+    - F-6b6159c9c4a8
     mutant_patch: qa-bank/mutants/overlay_teardown_regression.patch
 - id: android-manifest-permission-mutant-gate
   title: AndroidManifest receiver signature-permission mutant falsification gate
@@ -181,4 +183,7 @@ journeys:
     - F-03196d0e63ae
     - F-0166d5939434
     - F-216098fed89f
+    - F-13161df9ca8e
+    - F-67d608737ae0
+    - F-769a36c74db3
     mutant_patch: qa-bank/mutants/session_id_collision_regression.patch

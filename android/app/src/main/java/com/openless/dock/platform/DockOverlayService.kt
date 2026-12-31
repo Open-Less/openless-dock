@@ -378,12 +378,18 @@ class DockOverlayService : Service() {
             overlayView = view
             windowParams = lp
             isOverlayAttached = true
+            isOverlayAttachedLive = true
+            DockAccessibilityService.syncSoftKeyboardPolicy()
         }.onFailure { err ->
+            isOverlayAttachedLive = false
+            DockAccessibilityService.syncSoftKeyboardPolicy()
             Log.e(TAG, "Failed to add overlay view: ${err.message}")
         }
     }
 
     private fun detachOverlay() {
+        isOverlayAttachedLive = false
+        DockAccessibilityService.syncSoftKeyboardPolicy()
         if (!isOverlayAttached) return
         val view = overlayView
         overlayView = null
@@ -493,7 +499,9 @@ class DockOverlayService : Service() {
                         showShortToast(DockStrings.t("toast.a11yNeeded", currentConfig.language))
                         false
                     }
-                    OfficialVoiceTriggerResult.OpenLessUiNotActive -> {
+                    OfficialVoiceTriggerResult.OpenLessUiNotActive,
+                    OfficialVoiceTriggerResult.AlreadyStopped,
+                    -> {
                         showShortToast(DockStrings.t("toast.openLessUiNeeded", currentConfig.language))
                         false
                     }
@@ -503,38 +511,72 @@ class DockOverlayService : Service() {
     }
 
     private fun stopVoiceHoldAcrossModes() {
-        activeInteropHold = false
         when (OpenLessAndroidBridge.detectLinkMode(this)) {
-            CompanionLinkMode.SignedBridge,
-            CompanionLinkMode.Standalone,
-            -> {
+            CompanionLinkMode.SignedBridge -> {
+                val ok = OpenLessAndroidBridge.stopDictationForHold(this)
+                if (!ok && OpenLessAndroidBridge.hasActiveHold()) {
+                    // Retain pendingDeferredHoldStop so next touch or teardown retries STOP cleanly.
+                    pendingDeferredHoldStop = true
+                }
+            }
+            CompanionLinkMode.Standalone -> {
                 OpenLessAndroidBridge.stopDictationForHold(this)
                 scheduleStandaloneProcessingReset()
             }
             CompanionLinkMode.OfficialInterop -> {
-                val res = DockAccessibilityService.triggerOfficialOpenLessVoice()
-                if (res == OfficialVoiceTriggerResult.TriggeredOverlay ||
-                    res == OfficialVoiceTriggerResult.TriggeredIme
-                ) {
-                    OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Processing)
-                    scheduleStandaloneProcessingReset()
-                } else {
-                    OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                when (DockAccessibilityService.stopOfficialOpenLessVoice()) {
+                    OfficialVoiceTriggerResult.TriggeredOverlay,
+                    OfficialVoiceTriggerResult.TriggeredIme,
+                    -> {
+                        activeInteropHold = false
+                        OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Processing)
+                        scheduleStandaloneProcessingReset()
+                    }
+                    OfficialVoiceTriggerResult.AlreadyStopped -> {
+                        activeInteropHold = false
+                        OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                    }
+                    OfficialVoiceTriggerResult.OpenLessUiNotActive,
+                    OfficialVoiceTriggerResult.AccessibilityNotRunning,
+                    -> {
+                        // Preserve activeInteropHold when stop could not be delivered so teardown still knows.
+                        Log.w(TAG, "OFFICIAL_INTEROP_STOP failed while hold active")
+                    }
                 }
             }
         }
     }
 
     private fun cancelVoiceAcrossModes() {
-        activeInteropHold = false
         when (OpenLessAndroidBridge.detectLinkMode(this)) {
             CompanionLinkMode.SignedBridge,
             CompanionLinkMode.Standalone,
-            -> OpenLessAndroidBridge.cancelActiveSession(this)
+            -> {
+                activeInteropHold = false
+                OpenLessAndroidBridge.cancelActiveSession(this)
+            }
             CompanionLinkMode.OfficialInterop -> {
-                val res = DockAccessibilityService.cancelOfficialOpenLessVoice()
-                if (res == OfficialVoiceTriggerResult.TriggeredIme) {
+                val cancelRes = DockAccessibilityService.cancelOfficialOpenLessVoice()
+                if (cancelRes == OfficialVoiceTriggerResult.TriggeredIme) {
+                    activeInteropHold = false
                     OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                } else if (activeInteropHold) {
+                    // Overlay-bubble-only hold has no dedicated IME cancel node; stop the active
+                    // recording safely (never clicking when already Idle) and retain ownership on failure.
+                    when (DockAccessibilityService.stopOfficialOpenLessVoice()) {
+                        OfficialVoiceTriggerResult.TriggeredOverlay,
+                        OfficialVoiceTriggerResult.TriggeredIme,
+                        OfficialVoiceTriggerResult.AlreadyStopped,
+                        -> {
+                            activeInteropHold = false
+                            OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                        }
+                        OfficialVoiceTriggerResult.OpenLessUiNotActive,
+                        OfficialVoiceTriggerResult.AccessibilityNotRunning,
+                        -> {
+                            Log.w(TAG, "OFFICIAL_INTEROP_CANCEL failed; keeping activeInteropHold=true")
+                        }
+                    }
                 }
             }
         }
@@ -575,7 +617,9 @@ class DockOverlayService : Service() {
                             OfficialVoiceTriggerResult.AccessibilityNotRunning -> {
                                 showShortToast(DockStrings.t("toast.a11yNeeded", lang))
                             }
-                            OfficialVoiceTriggerResult.OpenLessUiNotActive -> {
+                            OfficialVoiceTriggerResult.OpenLessUiNotActive,
+                            OfficialVoiceTriggerResult.AlreadyStopped,
+                            -> {
                                 showShortToast(DockStrings.t("toast.openLessUiNeeded", lang))
                             }
                         }
@@ -1243,6 +1287,10 @@ class DockOverlayService : Service() {
 
         @Volatile
         var isServiceActive: Boolean = false
+            private set
+
+        @Volatile
+        var isOverlayAttachedLive: Boolean = false
             private set
 
         private const val ACTION_START_OR_UPDATE = "com.openless.dock.service.START_OR_UPDATE"

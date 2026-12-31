@@ -35,6 +35,7 @@ import kotlin.math.min
 enum class OfficialVoiceTriggerResult {
     TriggeredOverlay,
     TriggeredIme,
+    AlreadyStopped,
     OpenLessUiNotActive,
     AccessibilityNotRunning,
 }
@@ -230,7 +231,7 @@ class DockAccessibilityService : AccessibilityService() {
         val cfg = ConfigStore.current(this)
         val shouldSuppress = SoftKeyboardPolicy.shouldSuppressSoftKeyboard(
             config = cfg,
-            overlayServiceActive = DockOverlayService.isServiceActive,
+            overlayServiceActive = DockOverlayService.isOverlayAttachedLive,
             overlayPermissionGranted = Settings.canDrawOverlays(this),
         )
         applySoftKeyboardSuppression(shouldSuppress)
@@ -553,6 +554,39 @@ class DockAccessibilityService : AccessibilityService() {
         return ok
     }
 
+    fun executeStopOfficialOpenLessVoice(): OfficialVoiceTriggerResult {
+        // 1. When OpenLess IME is visible, verify it is genuinely in Recording state before clicking
+        // so releasing a hold never accidentally starts a new recording if OpenLess already stopped.
+        findOfficialOpenLessImeNode(wantCancel = false)?.let { imeBtn ->
+            val currentImeState = OfficialInteropStateParser.parseImeVoiceContentDescription(
+                imeBtn.contentDescription?.toString(),
+            )
+            if (currentImeState != DictationState.Recording) {
+                Log.i(TAG, "OFFICIAL_INTEROP_STOP target=ime already_state=$currentImeState")
+                return OfficialVoiceTriggerResult.AlreadyStopped
+            }
+            val ok = runCatching { imeBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            if (ok) {
+                Log.i(TAG, "OFFICIAL_INTEROP_STOP target=ime ok=true")
+                return OfficialVoiceTriggerResult.TriggeredIme
+            }
+        }
+        // 2. For floating-bubble-only interop, only stop if our tracked state is still Recording.
+        if (OpenLessAndroidBridge.dictationState.value != DictationState.Recording) {
+            Log.i(TAG, "OFFICIAL_INTEROP_STOP target=overlay already_idle")
+            return OfficialVoiceTriggerResult.AlreadyStopped
+        }
+        findOfficialOpenLessOverlayNode()?.let { overlayNode ->
+            val ok = runCatching { overlayNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            if (ok) {
+                Log.i(TAG, "OFFICIAL_INTEROP_STOP target=overlay ok=true")
+                return OfficialVoiceTriggerResult.TriggeredOverlay
+            }
+        }
+        Log.i(TAG, "OFFICIAL_INTEROP_STOP target=none")
+        return OfficialVoiceTriggerResult.OpenLessUiNotActive
+    }
+
     fun executeBackspace(): Boolean {
         val node = findFocusedEditableNode() ?: return false
         val editorId = syncUndoContext(node)
@@ -742,6 +776,10 @@ class DockAccessibilityService : AccessibilityService() {
 
         fun triggerOfficialOpenLessVoice(): OfficialVoiceTriggerResult =
             activeInstance?.executeTriggerOfficialOpenLessVoice()
+                ?: OfficialVoiceTriggerResult.AccessibilityNotRunning
+
+        fun stopOfficialOpenLessVoice(): OfficialVoiceTriggerResult =
+            activeInstance?.executeStopOfficialOpenLessVoice()
                 ?: OfficialVoiceTriggerResult.AccessibilityNotRunning
 
         fun cancelOfficialOpenLessVoice(): OfficialVoiceTriggerResult =

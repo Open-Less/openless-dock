@@ -66,6 +66,19 @@ def check_bridge_security() -> None:
     assert "maxOf(seq.get(), latestExternalSessionId) + 1L" in bridge_src, (
         "Local session ID allocation must advance strictly past latestExternalSessionId to prevent ID collisions"
     )
+    assert "if (ownerIsLocal && latestLocalSessionId > 0L && state != DictationState.Idle)" in bridge_src, (
+        "Unversioned broadcasts must never advance or terminate an active locally-versioned session"
+    )
+    assert "hasRegisteredBridgeReceiver" in bridge_src and "queryBroadcastReceivers" in bridge_src, (
+        "SignedBridge verification and dispatch must confirm a registered receiver in com.openless.app"
+    )
+    m_stop_hold = re.search(r"fun stopDictationForHold\(.*?\n    \}", bridge_src, re.S)
+    assert m_stop_hold is not None and "activeHoldSessionIdOrNull()" in m_stop_hold.group(0) and "tracker.endHold()" in m_stop_hold.group(0), (
+        "stopDictationForHold must retain hold ownership if STOP broadcast dispatch fails"
+    )
+    assert m_stop_hold.group(0).index("dispatchBridgeBroadcast") < m_stop_hold.group(0).index("tracker.endHold()"), (
+        "stopDictationForHold must dispatch STOP before clearing hold ownership"
+    )
     m_cancel_active = re.search(r"fun cancelActiveSession\(.*?\n    \}", bridge_src, re.S)
     assert m_cancel_active is not None and "if (!sent)" in m_cancel_active.group(0), (
         "cancelActiveSession must verify broadcast dispatch success before committing Idle"
@@ -102,6 +115,12 @@ def check_a11y_safety() -> None:
     m_cancel_fn = re.search(r"fun executeCancelOfficialOpenLessVoice\(\).*?(?=\n    fun |\n    private fun )", a11y_src, re.S)
     assert m_cancel_fn is not None and "executeTriggerOfficialOpenLessVoice()" not in m_cancel_fn.group(0), (
         "executeCancelOfficialOpenLessVoice must never delegate to voice toggle trigger"
+    )
+    assert "fun executeStopOfficialOpenLessVoice()" in a11y_src and "OfficialVoiceTriggerResult.AlreadyStopped" in a11y_src, (
+        "OfficialInterop hold release must verify Recording state before clicking so it never restarts dictation"
+    )
+    assert "DockOverlayService.isOverlayAttachedLive" in a11y_src, (
+        "Soft-keyboard suppression must require actual successful overlay attachment, not merely service active"
     )
 
     ds_src = read(JAVA / "data" / "DeepSeekPolishClient.kt")
@@ -140,6 +159,14 @@ def check_overlay_lifecycle() -> None:
     m_down = re.search(r"MotionEvent\.ACTION_DOWN\s*->\s*\{(.*?)MotionEvent\.ACTION_MOVE", overlay_src, re.S)
     assert m_down is not None and "if (pendingDeferredHoldStop)" in m_down.group(1) and ("stopDictationForHold" in m_down.group(1) or "stopVoiceHoldAcrossModes" in m_down.group(1)), (
         "ACTION_DOWN must flush pendingDeferredHoldStop instead of silently discarding deferred STOP"
+    )
+    m_stop_modes = re.search(r"private fun stopVoiceHoldAcrossModes\(\).*?\n    \}", overlay_src, re.S)
+    assert m_stop_modes is not None and "stopOfficialOpenLessVoice()" in m_stop_modes.group(0) and "triggerOfficialOpenLessVoice()" not in m_stop_modes.group(0), (
+        "stopVoiceHoldAcrossModes must call stopOfficialOpenLessVoice() instead of unconditional triggerOfficialOpenLessVoice()"
+    )
+    m_cancel_modes = re.search(r"private fun cancelVoiceAcrossModes\(\).*?\n    \}", overlay_src, re.S)
+    assert m_cancel_modes is not None and "else if (activeInteropHold)" in m_cancel_modes.group(0), (
+        "cancelVoiceAcrossModes must retain/handle activeInteropHold ownership cleanly instead of dropping it unconditionally"
     )
 
 

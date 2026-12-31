@@ -120,6 +120,8 @@ class DictationSessionTracker {
         return id
     }
 
+    fun activeHoldSessionIdOrNull(): Long? = activeHoldSessionId.takeIf { it != 0L }
+
     fun endHold(): Long? {
         val id = activeHoldSessionId
         if (id == 0L) return null
@@ -193,13 +195,13 @@ class DictationSessionTracker {
         }
 
         // Unversioned broadcast (sessionId == 0): advance current active session monotonically only;
-        // never reopen a completed/idle session and never allow a stale unversioned Idle to
-        // prematurely terminate a freshly started locally-versioned Recording session.
+        // never reopen a completed/idle session and never allow a stale unversioned Processing or
+        // Idle update to prematurely terminate a locally-versioned active session.
         if (incomingSessionId == 0L) {
             if (state == DictationState.Idle && parsed != DictationState.Idle) {
                 return false
             }
-            if (ownerIsLocal && latestLocalSessionId > 0L && state == DictationState.Recording && parsed == DictationState.Idle) {
+            if (ownerIsLocal && latestLocalSessionId > 0L && state != DictationState.Idle) {
                 return false
             }
             if (incomingRank < sessionPhaseRank) {
@@ -312,6 +314,20 @@ object OpenLessAndroidBridge {
         else -> CompanionLinkMode.Standalone
     }
 
+    fun hasRegisteredBridgeReceiver(context: Context, action: String = ACTION_DOCK_TOGGLE): Boolean = try {
+        val pm = context.packageManager
+        val probe = Intent(action).setPackage(OPENLESS_PACKAGE)
+        val receivers = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryBroadcastReceivers(probe, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryBroadcastReceivers(probe, 0)
+        }
+        receivers.isNotEmpty()
+    } catch (_: Throwable) {
+        false
+    }
+
     fun isVerifiedCompanionInstalled(context: Context): Boolean = try {
         val pm = context.packageManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -321,7 +337,8 @@ object OpenLessAndroidBridge {
             pm.getPackageInfo(OPENLESS_PACKAGE, 0)
         }
         @Suppress("DEPRECATION")
-        pm.checkSignatures(context.packageName, OPENLESS_PACKAGE) == PackageManager.SIGNATURE_MATCH
+        pm.checkSignatures(context.packageName, OPENLESS_PACKAGE) == PackageManager.SIGNATURE_MATCH &&
+            hasRegisteredBridgeReceiver(context, ACTION_DOCK_TOGGLE)
     } catch (_: Throwable) {
         false
     }
@@ -370,16 +387,16 @@ object OpenLessAndroidBridge {
 
     fun stopDictationForHold(context: Context): Boolean {
         val verified = isVerifiedCompanionInstalled(context)
-        val sessionId = synchronized(lock) { tracker.endHold() } ?: return verified
+        val sessionId = synchronized(lock) { tracker.activeHoldSessionIdOrNull() } ?: return verified
         if (verified) {
             val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_STOP, sessionId)
             if (!sent) {
-                synchronized(lock) { tracker.forceState(DictationState.Idle) }
-                _dictationState.value = DictationState.Idle
+                // Keep activeHoldSessionId intact so retries or teardown can still stop the companion.
                 return false
             }
         }
-        _dictationState.value = DictationState.Processing
+        synchronized(lock) { tracker.endHold() }
+        _dictationState.value = tracker.state
         return verified
     }
 
@@ -425,6 +442,9 @@ object OpenLessAndroidBridge {
     }
 
     private fun dispatchBridgeBroadcast(context: Context, action: String, sessionId: Long): Boolean {
+        if (!hasRegisteredBridgeReceiver(context, action)) {
+            return false
+        }
         val intent = Intent(action).apply {
             setPackage(OPENLESS_PACKAGE)
             putExtra(EXTRA_SESSION_ID, sessionId)
