@@ -86,6 +86,12 @@ def check_bridge_security() -> None:
     assert m_cancel_active is not None and "if (!sent)" in m_cancel_active.group(0), (
         "cancelActiveSession must verify broadcast dispatch success before committing Idle"
     )
+    assert "armAndScheduleRecovery" in m_cancel_active.group(0) and "PendingCompanionAction.CANCEL_SESSION" in m_cancel_active.group(0), (
+        "cancelActiveSession must arm process-scoped recovery on verification or dispatch failure"
+    )
+    assert "fun onOverlayTeardown(" in bridge_src and "recoveryHandler" in bridge_src, (
+        "OpenLessAndroidBridge must support process-scoped recovery surviving DockOverlayService teardown"
+    )
 
 
 def check_a11y_safety() -> None:
@@ -126,6 +132,9 @@ def check_a11y_safety() -> None:
     assert m_stop_official is not None and "findOfficialOpenLessOverlayNode()" not in m_stop_official.group(0), (
         "executeStopOfficialOpenLessVoice must strictly verify live OpenLess IME state and never click the stateless overlay bubble"
     )
+    assert "officialHoldRecovery" in a11y_src and "flushPendingOfficialHoldActionIfReady" in a11y_src and "hasActiveOfficialImeHold" in a11y_src, (
+        "DockAccessibilityService must retain official IME hold ownership and flush deferred STOP/CANCEL across overlay teardown"
+    )
     assert "DockOverlayService.isOverlayAttachedLive" in a11y_src, (
         "Soft-keyboard suppression must require actual successful overlay attachment, not merely service active"
     )
@@ -159,6 +168,12 @@ def check_overlay_lifecycle() -> None:
     assert destroy_body.index("pendingDeferredHoldStop") < destroy_body.index("removeCallbacksAndMessages"), (
         "onDestroy must flush pending hold STOP before removeCallbacksAndMessages(null)"
     )
+    assert "OpenLessAndroidBridge.onOverlayTeardown(" in destroy_body and "DockAccessibilityService.hasActiveOfficialImeHold()" in destroy_body, (
+        "onDestroy must hand off surviving hold recovery to process-scoped OpenLessAndroidBridge and DockAccessibilityService trackers"
+    )
+    assert "if (stopVoiceHoldAcrossModes(fromTeardown = true))" in destroy_body, (
+        "onDestroy must only clear pendingDeferredHoldStop after STOP succeeds, never preemptively"
+    )
     assert "OpenLessAndroidBridge.stopDictationForHold(this)" in overlay_src and "OpenLessAndroidBridge.cancelActiveSession(this)" in overlay_src, (
         "Overlay lifecycle helpers must still delegate SignedBridge hold stop/cancel to OpenLessAndroidBridge"
     )
@@ -167,11 +182,11 @@ def check_overlay_lifecycle() -> None:
     assert m_down is not None and "if (pendingDeferredHoldStop)" in m_down.group(1) and ("stopDictationForHold" in m_down.group(1) or "stopVoiceHoldAcrossModes" in m_down.group(1)), (
         "ACTION_DOWN must flush pendingDeferredHoldStop instead of silently discarding deferred STOP"
     )
-    m_stop_modes = re.search(r"private fun stopVoiceHoldAcrossModes\(\).*?\n    \}", overlay_src, re.S)
+    m_stop_modes = re.search(r"private fun stopVoiceHoldAcrossModes\(.*?\n    \}", overlay_src, re.S)
     assert m_stop_modes is not None and "stopOfficialOpenLessVoice()" in m_stop_modes.group(0) and "triggerOfficialOpenLessVoice()" not in m_stop_modes.group(0), (
         "stopVoiceHoldAcrossModes must call stopOfficialOpenLessVoice() instead of unconditional triggerOfficialOpenLessVoice()"
     )
-    m_cancel_modes = re.search(r"private fun cancelVoiceAcrossModes\(\).*?\n    \}", overlay_src, re.S)
+    m_cancel_modes = re.search(r"private fun cancelVoiceAcrossModes\(.*?\n    \}", overlay_src, re.S)
     assert m_cancel_modes is not None and "stopOfficialOpenLessVoice()" not in m_cancel_modes.group(0) and "toast.openLessCancelNeedsIme" in m_cancel_modes.group(0), (
         "cancelVoiceAcrossModes must never invoke normal STOP/finish when IME cancel is absent"
     )

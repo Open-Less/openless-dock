@@ -80,7 +80,6 @@ class DockOverlayService : Service() {
     private var inFlightPolishOpId: Long = 0L
     private var polishOwnedProcessingState: Boolean = false
     private var pendingDeferredHoldStop: Boolean = false
-    private var activeInteropHold: Boolean = false
 
     private var snapAnimator: ValueAnimator? = null
     private var pulseAnimator: ValueAnimator? = null
@@ -118,6 +117,8 @@ class DockOverlayService : Service() {
         ensureNotificationChannel()
         startForegroundSafe()
         DockAccessibilityService.syncSoftKeyboardPolicy()
+        OpenLessAndroidBridge.flushPendingRecovery(applicationContext)
+        DockAccessibilityService.flushPendingOfficialHoldAction()
 
         serviceScope.launch {
             ConfigStore.configFlow.collectLatest { cfg ->
@@ -186,19 +187,30 @@ class DockOverlayService : Service() {
     override fun onDestroy() {
         isServiceActive = false
         DockAccessibilityService.syncSoftKeyboardPolicy()
-        // Flush or cancel any owned hold/deferred-stop BEFORE clearing handler callbacks so
-        // companion recording is never abandoned during overlay teardown.
+        // Flush or hand off any owned hold/deferred-stop BEFORE clearing overlay handler callbacks.
+        // Ownership stays preserved inside process-scoped OpenLessAndroidBridge / DockAccessibilityService
+        // recovery trackers if dispatch fails so teardown never abandons an active recording.
+        val hadPendingDeferredStop = pendingDeferredHoldStop
         if (pendingDeferredHoldStop) {
-            pendingDeferredHoldStop = false
-            activeInteropHold = false
-            stopVoiceHoldAcrossModes()
-        } else if (OpenLessAndroidBridge.hasActiveHold() || activeInteropHold) {
-            activeInteropHold = false
-            cancelVoiceAcrossModes()
+            if (stopVoiceHoldAcrossModes(fromTeardown = true)) {
+                pendingDeferredHoldStop = false
+            }
+        } else if (OpenLessAndroidBridge.hasActiveHold() ||
+            OpenLessAndroidBridge.hasCompanionOwnedSession() ||
+            OpenLessAndroidBridge.hasPendingRecovery() ||
+            DockAccessibilityService.hasActiveOfficialImeHold()
+        ) {
+            cancelVoiceAcrossModes(fromTeardown = true)
         } else if (!OpenLessAndroidBridge.isVerifiedCompanionInstalled(this) &&
             OpenLessAndroidBridge.dictationState.value != DictationState.Idle
         ) {
             OpenLessAndroidBridge.setStateInternal(DictationState.Idle)
+        }
+        if (OpenLessAndroidBridge.hasActiveHold() ||
+            OpenLessAndroidBridge.hasCompanionOwnedSession() ||
+            OpenLessAndroidBridge.hasPendingRecovery()
+        ) {
+            OpenLessAndroidBridge.onOverlayTeardown(applicationContext, hadPendingDeferredStop)
         }
         mainHandler.removeCallbacksAndMessages(null)
         snapAnimator?.cancel()
@@ -489,7 +501,6 @@ class DockOverlayService : Service() {
             CompanionLinkMode.OfficialInterop -> {
                 when (DockAccessibilityService.startOfficialOpenLessImeHold()) {
                     OfficialVoiceTriggerResult.TriggeredIme -> {
-                        activeInteropHold = true
                         OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Recording)
                         true
                     }
@@ -509,69 +520,100 @@ class DockOverlayService : Service() {
         }
     }
 
-    private fun stopVoiceHoldAcrossModes() {
-        when (OpenLessAndroidBridge.detectLinkMode(this)) {
-            CompanionLinkMode.SignedBridge -> {
-                val ok = OpenLessAndroidBridge.stopDictationForHold(this)
-                if (!ok && OpenLessAndroidBridge.hasActiveHold()) {
-                    // Retain pendingDeferredHoldStop so next touch or teardown retries STOP cleanly.
-                    pendingDeferredHoldStop = true
-                }
+    private fun stopVoiceHoldAcrossModes(fromTeardown: Boolean = false): Boolean {
+        if (OpenLessAndroidBridge.hasCompanionOwnedSession() ||
+            OpenLessAndroidBridge.hasPendingRecovery() ||
+            OpenLessAndroidBridge.detectLinkMode(this) == CompanionLinkMode.SignedBridge
+        ) {
+            val ok = OpenLessAndroidBridge.stopDictationForHold(this)
+            if (!ok && OpenLessAndroidBridge.hasActiveHold()) {
+                // Retain pendingDeferredHoldStop while process-scoped bridge recovery retries STOP.
+                pendingDeferredHoldStop = true
+                return false
             }
+            return true
+        }
+        return when (OpenLessAndroidBridge.detectLinkMode(this)) {
+            CompanionLinkMode.SignedBridge -> true
             CompanionLinkMode.Standalone -> {
                 OpenLessAndroidBridge.stopDictationForHold(this)
-                scheduleStandaloneProcessingReset()
+                if (!fromTeardown) {
+                    scheduleStandaloneProcessingReset()
+                }
+                true
             }
             CompanionLinkMode.OfficialInterop -> {
                 when (DockAccessibilityService.stopOfficialOpenLessVoice()) {
                     OfficialVoiceTriggerResult.TriggeredOverlay,
                     OfficialVoiceTriggerResult.TriggeredIme,
                     -> {
-                        activeInteropHold = false
                         OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Processing)
-                        scheduleStandaloneProcessingReset()
+                        if (!fromTeardown) {
+                            scheduleStandaloneProcessingReset()
+                        }
+                        true
                     }
                     OfficialVoiceTriggerResult.AlreadyStopped -> {
-                        activeInteropHold = false
                         OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                        true
                     }
                     OfficialVoiceTriggerResult.OpenLessUiNotActive,
                     OfficialVoiceTriggerResult.AccessibilityNotRunning,
                     -> {
-                        // Preserve activeInteropHold when stop could not be delivered so teardown still knows.
-                        Log.w(TAG, "OFFICIAL_INTEROP_STOP failed while hold active")
+                        // DockAccessibilityService retains activeOfficialImeHold + STOP_HOLD recovery.
+                        if (DockAccessibilityService.hasActiveOfficialImeHold()) {
+                            pendingDeferredHoldStop = true
+                        }
+                        Log.w(TAG, "OFFICIAL_INTEROP_STOP deferred for recovery while hold active")
+                        false
                     }
                 }
             }
         }
     }
 
-    private fun cancelVoiceAcrossModes() {
-        when (OpenLessAndroidBridge.detectLinkMode(this)) {
-            CompanionLinkMode.SignedBridge,
-            CompanionLinkMode.Standalone,
-            -> {
-                activeInteropHold = false
+    private fun cancelVoiceAcrossModes(fromTeardown: Boolean = false): Boolean {
+        if (OpenLessAndroidBridge.hasCompanionOwnedSession() ||
+            OpenLessAndroidBridge.hasPendingRecovery() ||
+            OpenLessAndroidBridge.detectLinkMode(this) == CompanionLinkMode.SignedBridge
+        ) {
+            val ok = OpenLessAndroidBridge.cancelActiveSession(this)
+            if (!ok) {
+                Log.w(TAG, "SIGNED_BRIDGE_CANCEL deferred for process-scoped recovery")
+            }
+            return ok
+        }
+        return when (OpenLessAndroidBridge.detectLinkMode(this)) {
+            CompanionLinkMode.SignedBridge -> true
+            CompanionLinkMode.Standalone -> {
                 OpenLessAndroidBridge.cancelActiveSession(this)
+                true
             }
             CompanionLinkMode.OfficialInterop -> {
                 // Strictly invoke dedicated IME cancel; NEVER click normal STOP/finish controls
                 // (which would commit text instead of discarding it). If no IME cancel node exists,
-                // keep state honest and inform the user.
+                // DockAccessibilityService retains activeOfficialImeHold + CANCEL_SESSION recovery.
                 when (DockAccessibilityService.cancelOfficialOpenLessVoice()) {
-                    OfficialVoiceTriggerResult.TriggeredIme -> {
-                        activeInteropHold = false
+                    OfficialVoiceTriggerResult.TriggeredIme,
+                    OfficialVoiceTriggerResult.AlreadyStopped,
+                    -> {
                         OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                        true
                     }
                     OfficialVoiceTriggerResult.AccessibilityNotRunning -> {
-                        showShortToast(DockStrings.t("toast.a11yNeeded", currentConfig.language))
+                        if (!fromTeardown) {
+                            showShortToast(DockStrings.t("toast.a11yNeeded", currentConfig.language))
+                        }
+                        false
                     }
                     OfficialVoiceTriggerResult.TriggeredOverlay,
                     OfficialVoiceTriggerResult.OpenLessUiNotActive,
-                    OfficialVoiceTriggerResult.AlreadyStopped,
                     -> {
-                        showShortToast(DockStrings.t("toast.openLessCancelNeedsIme", currentConfig.language))
-                        Log.w(TAG, "OFFICIAL_INTEROP_CANCEL unavailable without OpenLess IME cancel button")
+                        if (!fromTeardown) {
+                            showShortToast(DockStrings.t("toast.openLessCancelNeedsIme", currentConfig.language))
+                        }
+                        Log.w(TAG, "OFFICIAL_INTEROP_CANCEL deferred while OpenLess IME cancel button unavailable")
+                        false
                     }
                 }
             }

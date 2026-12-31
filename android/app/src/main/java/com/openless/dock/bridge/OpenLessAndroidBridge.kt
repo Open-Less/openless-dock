@@ -4,11 +4,77 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.openless.dock.model.DictationState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicLong
+
+enum class PendingCompanionAction {
+    NONE,
+    STOP_HOLD,
+    CANCEL_SESSION,
+}
+
+/**
+ * Pure state tracker for deferred STOP/CANCEL recovery across transient dispatch failures
+ * and overlay teardown. Ownership is NEVER cleared before the termination action succeeds
+ * or the target confirms termination.
+ */
+class PendingTerminationTracker(private val maxAutoRetries: Int = 12) {
+    @Volatile
+    var pendingAction: PendingCompanionAction = PendingCompanionAction.NONE
+        private set
+
+    @Volatile
+    var retryAttempts: Int = 0
+        private set
+
+    fun arm(action: PendingCompanionAction) {
+        if (action == PendingCompanionAction.NONE) return
+        // CANCEL supersedes pending STOP; STOP never downgrades an armed CANCEL.
+        if (pendingAction == PendingCompanionAction.CANCEL_SESSION && action == PendingCompanionAction.STOP_HOLD) {
+            return
+        }
+        if (pendingAction != action) {
+            retryAttempts = 0
+        }
+        pendingAction = action
+    }
+
+    fun hasPending(): Boolean = pendingAction != PendingCompanionAction.NONE
+
+    fun nextRetryDelayMs(): Long? {
+        if (pendingAction == PendingCompanionAction.NONE) return null
+        if (retryAttempts >= maxAutoRetries) return null
+        val shift = retryAttempts.coerceAtMost(4)
+        retryAttempts += 1
+        return (300L shl shift).coerceAtMost(4800L)
+    }
+
+    fun resetAutoRetryBudget() {
+        retryAttempts = 0
+    }
+
+    fun clearOnConfirmedSuccess() {
+        pendingAction = PendingCompanionAction.NONE
+        retryAttempts = 0
+    }
+
+    fun clearIfExternalStateSatisfies(nextState: DictationState): Boolean {
+        val satisfied = when (pendingAction) {
+            PendingCompanionAction.NONE -> false
+            PendingCompanionAction.STOP_HOLD -> nextState == DictationState.Processing || nextState == DictationState.Idle
+            PendingCompanionAction.CANCEL_SESSION -> nextState == DictationState.Idle
+        }
+        if (satisfied) {
+            clearOnConfirmedSuccess()
+        }
+        return satisfied
+    }
+}
 
 enum class CompanionLinkMode {
     /** Same-signature OpenLess companion with full Route A Intent/Broadcast protocol. */
@@ -98,6 +164,9 @@ class DictationSessionTracker {
     private var activeHoldCompanionOwned: Boolean = false
 
     @Volatile
+    private var activeCompanionSessionOwned: Boolean = false
+
+    @Volatile
     private var sessionPhaseRank: Int = 0 // 0=init, 1=recording, 2=processing, 3=idle/done
 
     @Volatile
@@ -119,6 +188,7 @@ class DictationSessionTracker {
         ownerIsLocal = true
         activeHoldSessionId = id
         activeHoldCompanionOwned = companionOwned
+        activeCompanionSessionOwned = companionOwned
         sessionPhaseRank = 1
         state = DictationState.Recording
         return id
@@ -128,6 +198,8 @@ class DictationSessionTracker {
 
     fun isActiveHoldCompanionOwned(): Boolean = activeHoldSessionId != 0L && activeHoldCompanionOwned
 
+    fun hasCompanionOwnedSession(): Boolean = activeHoldCompanionOwned || activeCompanionSessionOwned
+
     fun endHold(): Long? {
         val id = activeHoldSessionId
         if (id == 0L) return null
@@ -135,6 +207,7 @@ class DictationSessionTracker {
         activeHoldCompanionOwned = false
         // If the companion already confirmed terminal Idle for this exact session, retain Idle.
         if (ownerIsLocal && latestLocalSessionId == id && sessionPhaseRank >= 3) {
+            activeCompanionSessionOwned = false
             state = DictationState.Idle
             return null
         }
@@ -145,8 +218,9 @@ class DictationSessionTracker {
         return id
     }
 
-    fun toggle(): Pair<Long, DictationState> {
+    fun toggle(companionOwned: Boolean = false): Pair<Long, DictationState> {
         activeHoldSessionId = 0L
+        activeHoldCompanionOwned = false
         val id = allocateLocalSessionId()
         latestLocalSessionId = id
         ownerIsLocal = true
@@ -155,6 +229,7 @@ class DictationSessionTracker {
             DictationState.Recording -> DictationState.Processing
             DictationState.Processing -> DictationState.Idle
         }
+        activeCompanionSessionOwned = companionOwned && next != DictationState.Idle
         sessionPhaseRank = phaseRankOf(next)
         state = next
         return id to next
@@ -165,6 +240,7 @@ class DictationSessionTracker {
     fun commitCancel(sessionId: Long) {
         activeHoldSessionId = 0L
         activeHoldCompanionOwned = false
+        activeCompanionSessionOwned = false
         latestLocalSessionId = maxOf(latestLocalSessionId, sessionId)
         ownerIsLocal = true
         sessionPhaseRank = 3
@@ -199,6 +275,11 @@ class DictationSessionTracker {
             }
             sessionPhaseRank = incomingRank
             state = parsed
+            if (parsed == DictationState.Idle) {
+                activeHoldSessionId = 0L
+                activeHoldCompanionOwned = false
+                activeCompanionSessionOwned = false
+            }
             return true
         }
 
@@ -227,6 +308,9 @@ class DictationSessionTracker {
             }
             sessionPhaseRank = incomingRank
             state = parsed
+            if (parsed == DictationState.Idle) {
+                activeCompanionSessionOwned = false
+            }
             return true
         }
 
@@ -258,6 +342,7 @@ class DictationSessionTracker {
         if (next == DictationState.Idle) {
             activeHoldSessionId = 0L
             activeHoldCompanionOwned = false
+            activeCompanionSessionOwned = false
             sessionPhaseRank = 3
         } else {
             sessionPhaseRank = phaseRankOf(next)
@@ -298,6 +383,11 @@ object OpenLessAndroidBridge {
 
     private val lock = Any()
     private val tracker = DictationSessionTracker()
+    private val recoveryTracker = PendingTerminationTracker(maxAutoRetries = 12)
+    private var recoveryAppContext: Context? = null
+    private var recoveryRunnableScheduled: Boolean = false
+    private val recoveryHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val recoveryRunnable = Runnable { runScheduledRecoveryTick() }
 
     private val _dictationState = MutableStateFlow(DictationState.Idle)
     val dictationState: StateFlow<DictationState> = _dictationState.asStateFlow()
@@ -362,6 +452,10 @@ object OpenLessAndroidBridge {
 
     fun hasActiveHold(): Boolean = synchronized(lock) { tracker.hasActiveHold() }
 
+    fun hasCompanionOwnedSession(): Boolean = synchronized(lock) { tracker.hasCompanionOwnedSession() }
+
+    fun hasPendingRecovery(): Boolean = synchronized(lock) { recoveryTracker.hasPending() }
+
     fun openOpenLessApp(context: Context): Boolean {
         if (!isAnyOpenLessPackageInstalled(context)) return false
         val launch = context.packageManager.getLaunchIntentForPackage(OPENLESS_PACKAGE) ?: return false
@@ -374,7 +468,7 @@ object OpenLessAndroidBridge {
 
     fun toggleDictation(context: Context): Boolean {
         val verified = isVerifiedCompanionInstalled(context)
-        val (sessionId, next) = synchronized(lock) { tracker.toggle() }
+        val (sessionId, next) = synchronized(lock) { tracker.toggle(companionOwned = verified) }
         if (verified) {
             val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_TOGGLE, sessionId)
             if (!sent) {
@@ -389,7 +483,11 @@ object OpenLessAndroidBridge {
 
     fun startDictationForHold(context: Context): Boolean {
         val verified = isVerifiedCompanionInstalled(context)
-        val sessionId = synchronized(lock) { tracker.beginHold(companionOwned = verified) } ?: return verified
+        val sessionId = synchronized(lock) {
+            recoveryTracker.clearOnConfirmedSuccess()
+            cancelRecoveryTimerLocked()
+            tracker.beginHold(companionOwned = verified)
+        } ?: return verified
         if (verified) {
             val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_START, sessionId)
             if (!sent) {
@@ -403,49 +501,178 @@ object OpenLessAndroidBridge {
     }
 
     fun stopDictationForHold(context: Context): Boolean {
-        val verified = isVerifiedCompanionInstalled(context)
+        val appCtx = context.applicationContext
+        val verified = isVerifiedCompanionInstalled(appCtx)
         val (sessionId, companionOwned) = synchronized(lock) {
             val id = tracker.activeHoldSessionIdOrNull() ?: return verified
             id to tracker.isActiveHoldCompanionOwned()
         }
         if (companionOwned) {
             if (!verified) {
-                // Companion verification failed while a companion hold is live — keep hold ownership
-                // intact so a retry or teardown can still stop the companion once available.
+                // Companion verification failed while a companion hold is live — retain hold
+                // ownership and arm process-scoped recovery retries surviving overlay teardown.
+                armAndScheduleRecovery(appCtx, PendingCompanionAction.STOP_HOLD)
                 return false
             }
-            val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_STOP, sessionId)
+            val sent = dispatchBridgeBroadcast(appCtx, ACTION_DOCK_STOP, sessionId)
             if (!sent) {
+                armAndScheduleRecovery(appCtx, PendingCompanionAction.STOP_HOLD)
                 return false
             }
         } else if (verified) {
-            val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_STOP, sessionId)
+            val sent = dispatchBridgeBroadcast(appCtx, ACTION_DOCK_STOP, sessionId)
             if (!sent) {
+                armAndScheduleRecovery(appCtx, PendingCompanionAction.STOP_HOLD)
                 return false
             }
         }
-        synchronized(lock) { tracker.endHold() }
+        synchronized(lock) {
+            recoveryTracker.clearOnConfirmedSuccess()
+            cancelRecoveryTimerLocked()
+            tracker.endHold()
+        }
         _dictationState.value = tracker.state
         return verified
     }
 
     fun cancelActiveSession(context: Context): Boolean {
-        val verified = isVerifiedCompanionInstalled(context)
+        val appCtx = context.applicationContext
+        val verified = isVerifiedCompanionInstalled(appCtx)
         val (sessionId, companionOwned) = synchronized(lock) {
-            tracker.nextCancelSessionId() to tracker.isActiveHoldCompanionOwned()
+            tracker.nextCancelSessionId() to tracker.hasCompanionOwnedSession()
         }
         if (companionOwned && !verified) {
+            armAndScheduleRecovery(appCtx, PendingCompanionAction.CANCEL_SESSION)
             return false
         }
         if (verified) {
-            val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_CANCEL, sessionId)
+            val sent = dispatchBridgeBroadcast(appCtx, ACTION_DOCK_CANCEL, sessionId)
             if (!sent) {
+                armAndScheduleRecovery(appCtx, PendingCompanionAction.CANCEL_SESSION)
                 return false
             }
         }
-        synchronized(lock) { tracker.commitCancel(sessionId) }
+        synchronized(lock) {
+            recoveryTracker.clearOnConfirmedSuccess()
+            cancelRecoveryTimerLocked()
+            tracker.commitCancel(sessionId)
+        }
         _dictationState.value = DictationState.Idle
-        return verified
+        return true
+    }
+
+    /**
+     * Process-scoped teardown handoff surviving DockOverlayService.onDestroy(): attempts immediate
+     * STOP/CANCEL and keeps retrying via applicationContext + recoveryHandler if dispatch fails.
+     */
+    fun onOverlayTeardown(context: Context, hadPendingDeferredStop: Boolean) {
+        val appCtx = context.applicationContext
+        val actionToRun = synchronized(lock) {
+            recoveryAppContext = appCtx
+            if (hadPendingDeferredStop || recoveryTracker.pendingAction == PendingCompanionAction.STOP_HOLD) {
+                if (tracker.hasActiveHold()) {
+                    recoveryTracker.arm(PendingCompanionAction.STOP_HOLD)
+                    recoveryTracker.resetAutoRetryBudget()
+                }
+            } else if (tracker.hasActiveHold() ||
+                tracker.hasCompanionOwnedSession() ||
+                recoveryTracker.pendingAction == PendingCompanionAction.CANCEL_SESSION
+            ) {
+                recoveryTracker.arm(PendingCompanionAction.CANCEL_SESSION)
+                recoveryTracker.resetAutoRetryBudget()
+            }
+            recoveryTracker.pendingAction
+        }
+        when (actionToRun) {
+            PendingCompanionAction.STOP_HOLD -> {
+                val ok = stopDictationForHold(appCtx)
+                if (!ok && hasActiveHold()) {
+                    armAndScheduleRecovery(appCtx, PendingCompanionAction.STOP_HOLD, resetBudget = false)
+                }
+            }
+            PendingCompanionAction.CANCEL_SESSION -> {
+                val ok = cancelActiveSession(appCtx)
+                if (!ok && (hasActiveHold() || hasCompanionOwnedSession())) {
+                    armAndScheduleRecovery(appCtx, PendingCompanionAction.CANCEL_SESSION, resetBudget = false)
+                }
+            }
+            PendingCompanionAction.NONE -> Unit
+        }
+    }
+
+    fun flushPendingRecovery(context: Context) {
+        val appCtx = context.applicationContext
+        val action = synchronized(lock) {
+            recoveryAppContext = appCtx
+            recoveryTracker.pendingAction
+        }
+        if (action == PendingCompanionAction.NONE) return
+        if (!isAnyOpenLessPackageInstalled(appCtx)) {
+            synchronized(lock) {
+                recoveryTracker.clearOnConfirmedSuccess()
+                cancelRecoveryTimerLocked()
+                tracker.forceState(DictationState.Idle)
+            }
+            _dictationState.value = DictationState.Idle
+            return
+        }
+        when (action) {
+            PendingCompanionAction.STOP_HOLD -> {
+                if (!hasActiveHold()) {
+                    synchronized(lock) {
+                        recoveryTracker.clearOnConfirmedSuccess()
+                        cancelRecoveryTimerLocked()
+                    }
+                    return
+                }
+                stopDictationForHold(appCtx)
+            }
+            PendingCompanionAction.CANCEL_SESSION -> {
+                cancelActiveSession(appCtx)
+            }
+            PendingCompanionAction.NONE -> Unit
+        }
+    }
+
+    private fun armAndScheduleRecovery(
+        appCtx: Context,
+        action: PendingCompanionAction,
+        resetBudget: Boolean = false,
+    ) {
+        val delayMs = synchronized(lock) {
+            recoveryAppContext = appCtx
+            recoveryTracker.arm(action)
+            if (resetBudget) {
+                recoveryTracker.resetAutoRetryBudget()
+            }
+            if (recoveryRunnableScheduled) {
+                null
+            } else {
+                val next = recoveryTracker.nextRetryDelayMs()
+                if (next != null) {
+                    recoveryRunnableScheduled = true
+                }
+                next
+            }
+        }
+        if (delayMs != null) {
+            runCatching { recoveryHandler.postDelayed(recoveryRunnable, delayMs) }
+        }
+    }
+
+    private fun runScheduledRecoveryTick() {
+        val appCtx = synchronized(lock) {
+            recoveryRunnableScheduled = false
+            recoveryAppContext
+        } ?: return
+        flushPendingRecovery(appCtx)
+    }
+
+    private fun cancelRecoveryTimerLocked() {
+        if (recoveryRunnableScheduled) {
+            recoveryRunnableScheduled = false
+            runCatching { recoveryHandler.removeCallbacks(recoveryRunnable) }
+        }
     }
 
     fun triggerSelectionPolish(context: Context): Boolean {
@@ -457,9 +684,27 @@ object OpenLessAndroidBridge {
     }
 
     fun onExternalStateUpdate(rawState: String?, sessionId: Long = 0L): Boolean {
-        val accepted = synchronized(lock) { tracker.applyExternalState(rawState, sessionId) }
+        var accepted = false
+        var appCtxToFlush: Context? = null
+        synchronized(lock) {
+            accepted = tracker.applyExternalState(rawState, sessionId)
+            if (accepted) {
+                val nextState = tracker.state
+                if (recoveryTracker.clearIfExternalStateSatisfies(nextState)) {
+                    if (nextState == DictationState.Processing && tracker.hasActiveHold()) {
+                        tracker.endHold()
+                    }
+                    cancelRecoveryTimerLocked()
+                } else if (recoveryTracker.hasPending()) {
+                    appCtxToFlush = recoveryAppContext
+                }
+            }
+        }
         if (accepted) {
             _dictationState.value = tracker.state
+        }
+        if (appCtxToFlush != null) {
+            flushPendingRecovery(appCtxToFlush!!)
         }
         return accepted
     }

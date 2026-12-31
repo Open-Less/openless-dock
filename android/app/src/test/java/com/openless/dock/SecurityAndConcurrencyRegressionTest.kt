@@ -5,6 +5,8 @@ import com.openless.dock.bridge.BridgeSenderAuth
 import com.openless.dock.bridge.DictationSessionTracker
 import com.openless.dock.bridge.OfficialInteropStateParser
 import com.openless.dock.bridge.OpenLessAndroidBridge
+import com.openless.dock.bridge.PendingCompanionAction
+import com.openless.dock.bridge.PendingTerminationTracker
 import com.openless.dock.data.ConfigStore
 import com.openless.dock.data.DeepSeekPolishClient
 import com.openless.dock.model.DictationState
@@ -428,5 +430,38 @@ class SecurityAndConcurrencyRegressionTest {
         } catch (_: IllegalStateException) {
             // expected
         }
+    }
+
+    @Test
+    fun pendingTerminationTrackerPreservesOwnershipAcrossRetriesAndTeardown() {
+        val recovery = PendingTerminationTracker(maxAutoRetries = 3)
+        assertFalse(recovery.hasPending())
+
+        // Failed STOP arms STOP_HOLD and schedules exponential backoff retries
+        recovery.arm(PendingCompanionAction.STOP_HOLD)
+        assertTrue(recovery.hasPending())
+        assertEquals(PendingCompanionAction.STOP_HOLD, recovery.pendingAction)
+        assertEquals(300L, recovery.nextRetryDelayMs())
+        assertEquals(600L, recovery.nextRetryDelayMs())
+        assertEquals(1200L, recovery.nextRetryDelayMs())
+        // Budget exhaustion pauses periodic timer WITHOUT discarding pending ownership
+        assertNull(recovery.nextRetryDelayMs())
+        assertTrue(recovery.hasPending())
+        assertEquals(PendingCompanionAction.STOP_HOLD, recovery.pendingAction)
+
+        // External Processing satisfies STOP_HOLD cleanly
+        assertTrue(recovery.clearIfExternalStateSatisfies(DictationState.Processing))
+        assertFalse(recovery.hasPending())
+
+        // CANCEL supersedes STOP and is NEVER downgraded by STOP or satisfied by Processing alone
+        recovery.arm(PendingCompanionAction.STOP_HOLD)
+        recovery.arm(PendingCompanionAction.CANCEL_SESSION)
+        assertEquals(PendingCompanionAction.CANCEL_SESSION, recovery.pendingAction)
+        recovery.arm(PendingCompanionAction.STOP_HOLD)
+        assertEquals(PendingCompanionAction.CANCEL_SESSION, recovery.pendingAction)
+        assertFalse(recovery.clearIfExternalStateSatisfies(DictationState.Processing))
+        assertTrue(recovery.hasPending())
+        assertTrue(recovery.clearIfExternalStateSatisfies(DictationState.Idle))
+        assertFalse(recovery.hasPending())
     }
 }

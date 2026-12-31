@@ -17,6 +17,8 @@ import com.openless.dock.BuildConfig
 import com.openless.dock.bridge.CompanionLinkMode
 import com.openless.dock.bridge.OfficialInteropStateParser
 import com.openless.dock.bridge.OpenLessAndroidBridge
+import com.openless.dock.bridge.PendingCompanionAction
+import com.openless.dock.bridge.PendingTerminationTracker
 import com.openless.dock.data.ConfigStore
 import com.openless.dock.data.DeepSeekPolishClient
 import com.openless.dock.model.DictationState
@@ -132,7 +134,12 @@ class DockAccessibilityService : AccessibilityService() {
     private var pendingSelectionRunnable: Runnable? = null
     private var pendingLogicalCursor: PendingLogicalCursor? = null
     private var weSuppressedSoftKeyboard: Boolean = false
+    private var officialRecoveryScheduled: Boolean = false
     private val debouncedRefreshRunnable = Runnable { refreshFocusState() }
+    private val officialHoldRecoveryRunnable = Runnable {
+        officialRecoveryScheduled = false
+        flushPendingOfficialHoldActionIfReady()
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -140,6 +147,10 @@ class DockAccessibilityService : AccessibilityService() {
         _isRunning.value = true
         refreshFocusState()
         syncSoftKeyboardState()
+        flushPendingOfficialHoldActionIfReady()
+        if (OpenLessAndroidBridge.hasPendingRecovery()) {
+            OpenLessAndroidBridge.flushPendingRecovery(this)
+        }
         DockOverlayService.requestRefresh(this)
         Log.i(TAG, "DockAccessibilityService connected")
     }
@@ -173,6 +184,16 @@ class DockAccessibilityService : AccessibilityService() {
         val combined = event.text.joinToString(" ") { it?.toString().orEmpty() }
         val hint = OfficialInteropStateParser.parseNotificationOrToastText(combined) ?: return
         OpenLessAndroidBridge.onOfficialInteropStateHint(this, hint)
+        val cleared = synchronized(officialHoldLock) {
+            val satisfied = officialHoldRecovery.clearIfExternalStateSatisfies(hint)
+            if (satisfied || hint == DictationState.Idle) {
+                activeOfficialImeHold = false
+            }
+            satisfied
+        }
+        if (cleared) {
+            cancelOfficialHoldRecoveryTimer()
+        }
         Log.i(TAG, "OFFICIAL_INTEROP_STATE source=notification state=$hint")
     }
 
@@ -192,6 +213,7 @@ class DockAccessibilityService : AccessibilityService() {
         }
         activePolishOpId.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
+        officialRecoveryScheduled = false
         pendingSelectionRunnable = null
         pendingLogicalCursor = null
         undoStack.clear()
@@ -225,6 +247,10 @@ class DockAccessibilityService : AccessibilityService() {
         }
         syncSoftKeyboardState()
         syncOfficialOpenLessImeStateIfVisible()
+        flushPendingOfficialHoldActionIfReady()
+        if (OpenLessAndroidBridge.hasPendingRecovery()) {
+            OpenLessAndroidBridge.flushPendingRecovery(this)
+        }
     }
 
     fun syncSoftKeyboardState() {
@@ -270,12 +296,106 @@ class DockAccessibilityService : AccessibilityService() {
         Log.i(TAG, "SOFT_KEYBOARD_MODE mode=AUTO ok=$ok forceClear=$forceClear")
     }
 
+    private fun readOfficialOpenLessImeState(): DictationState? {
+        val imeVoiceNode = findOfficialOpenLessImeNode(wantCancel = false) ?: return null
+        return OfficialInteropStateParser.parseImeVoiceContentDescription(
+            imeVoiceNode.contentDescription?.toString(),
+        )
+    }
+
+    private fun scheduleOfficialHoldRecoveryTimer() {
+        val delayMs = synchronized(officialHoldLock) {
+            if (officialRecoveryScheduled || !officialHoldRecovery.hasPending()) {
+                null
+            } else {
+                val next = officialHoldRecovery.nextRetryDelayMs()
+                if (next != null) {
+                    officialRecoveryScheduled = true
+                }
+                next
+            }
+        }
+        if (delayMs != null) {
+            mainHandler.postDelayed(officialHoldRecoveryRunnable, delayMs)
+        }
+    }
+
+    private fun cancelOfficialHoldRecoveryTimer() {
+        synchronized(officialHoldLock) {
+            officialRecoveryScheduled = false
+        }
+        mainHandler.removeCallbacks(officialHoldRecoveryRunnable)
+    }
+
+    internal fun flushPendingOfficialHoldActionIfReady() {
+        val action = synchronized(officialHoldLock) { officialHoldRecovery.pendingAction }
+        if (action == PendingCompanionAction.NONE) return
+
+        if (OpenLessAndroidBridge.detectLinkMode(this) != CompanionLinkMode.OfficialInterop) {
+            synchronized(officialHoldLock) {
+                activeOfficialImeHold = false
+                officialHoldRecovery.clearOnConfirmedSuccess()
+            }
+            cancelOfficialHoldRecoveryTimer()
+            return
+        }
+
+        when (action) {
+            PendingCompanionAction.CANCEL_SESSION -> {
+                val res = executeCancelOfficialOpenLessVoice()
+                if (res == OfficialVoiceTriggerResult.TriggeredIme) {
+                    synchronized(officialHoldLock) {
+                        activeOfficialImeHold = false
+                        officialHoldRecovery.clearOnConfirmedSuccess()
+                    }
+                    cancelOfficialHoldRecoveryTimer()
+                    OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=cancel result=triggered_ime")
+                    return
+                }
+                if (readOfficialOpenLessImeState() == DictationState.Idle) {
+                    synchronized(officialHoldLock) {
+                        activeOfficialImeHold = false
+                        officialHoldRecovery.clearOnConfirmedSuccess()
+                    }
+                    cancelOfficialHoldRecoveryTimer()
+                    OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=cancel result=already_idle")
+                    return
+                }
+                scheduleOfficialHoldRecoveryTimer()
+            }
+            PendingCompanionAction.STOP_HOLD -> {
+                val res = executeStopOfficialOpenLessVoice()
+                if (res == OfficialVoiceTriggerResult.TriggeredIme) {
+                    synchronized(officialHoldLock) {
+                        activeOfficialImeHold = false
+                        officialHoldRecovery.clearOnConfirmedSuccess()
+                    }
+                    cancelOfficialHoldRecoveryTimer()
+                    OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Processing)
+                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=stop result=triggered_ime")
+                    return
+                }
+                if (res == OfficialVoiceTriggerResult.AlreadyStopped) {
+                    synchronized(officialHoldLock) {
+                        activeOfficialImeHold = false
+                        officialHoldRecovery.clearOnConfirmedSuccess()
+                    }
+                    cancelOfficialHoldRecoveryTimer()
+                    OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=stop result=already_stopped")
+                    return
+                }
+                scheduleOfficialHoldRecoveryTimer()
+            }
+            PendingCompanionAction.NONE -> Unit
+        }
+    }
+
     private fun syncOfficialOpenLessImeStateIfVisible() {
         if (OpenLessAndroidBridge.detectLinkMode(this) != CompanionLinkMode.OfficialInterop) return
-        val imeVoiceNode = findOfficialOpenLessImeNode(wantCancel = false) ?: return
-        val parsed = OfficialInteropStateParser.parseImeVoiceContentDescription(
-            imeVoiceNode.contentDescription?.toString(),
-        ) ?: return
+        val parsed = readOfficialOpenLessImeState() ?: return
         if (OpenLessAndroidBridge.dictationState.value != parsed) {
             OpenLessAndroidBridge.onOfficialInteropStateHint(this, parsed)
             Log.i(TAG, "OFFICIAL_INTEROP_STATE source=ime_desc state=$parsed")
@@ -568,6 +688,11 @@ class DockAccessibilityService : AccessibilityService() {
             }
             val ok = runCatching { imeBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
             if (ok) {
+                synchronized(officialHoldLock) {
+                    activeOfficialImeHold = true
+                    officialHoldRecovery.clearOnConfirmedSuccess()
+                }
+                cancelOfficialHoldRecoveryTimer()
                 Log.i(TAG, "OFFICIAL_INTEROP_HOLD_START target=ime ok=true")
                 return OfficialVoiceTriggerResult.TriggeredIme
             }
@@ -772,6 +897,13 @@ class DockAccessibilityService : AccessibilityService() {
         @Volatile
         private var activeInstance: DockAccessibilityService? = null
 
+        private val officialHoldLock = Any()
+
+        @Volatile
+        private var activeOfficialImeHold: Boolean = false
+
+        private val officialHoldRecovery = PendingTerminationTracker(maxAutoRetries = 12)
+
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
@@ -785,6 +917,15 @@ class DockAccessibilityService : AccessibilityService() {
         fun performEnter(): Boolean = activeInstance?.executeEnter() ?: false
         fun performUndo(): Boolean = activeInstance?.executeUndo() ?: false
 
+        fun hasActiveOfficialImeHold(): Boolean = synchronized(officialHoldLock) {
+            activeOfficialImeHold || officialHoldRecovery.hasPending()
+        }
+
+        fun flushPendingOfficialHoldAction() {
+            val instance = activeInstance ?: return
+            instance.mainHandler.post { instance.flushPendingOfficialHoldActionIfReady() }
+        }
+
         fun triggerOfficialOpenLessVoice(): OfficialVoiceTriggerResult =
             activeInstance?.executeTriggerOfficialOpenLessVoice()
                 ?: OfficialVoiceTriggerResult.AccessibilityNotRunning
@@ -793,13 +934,91 @@ class DockAccessibilityService : AccessibilityService() {
             activeInstance?.executeStartOfficialOpenLessImeHold()
                 ?: OfficialVoiceTriggerResult.AccessibilityNotRunning
 
-        fun stopOfficialOpenLessVoice(): OfficialVoiceTriggerResult =
-            activeInstance?.executeStopOfficialOpenLessVoice()
-                ?: OfficialVoiceTriggerResult.AccessibilityNotRunning
+        fun stopOfficialOpenLessVoice(): OfficialVoiceTriggerResult {
+            val instance = activeInstance
+            if (instance == null) {
+                synchronized(officialHoldLock) {
+                    if (activeOfficialImeHold) {
+                        officialHoldRecovery.arm(PendingCompanionAction.STOP_HOLD)
+                        officialHoldRecovery.resetAutoRetryBudget()
+                    }
+                }
+                return OfficialVoiceTriggerResult.AccessibilityNotRunning
+            }
+            val result = instance.executeStopOfficialOpenLessVoice()
+            when (result) {
+                OfficialVoiceTriggerResult.TriggeredIme,
+                OfficialVoiceTriggerResult.AlreadyStopped,
+                -> {
+                    synchronized(officialHoldLock) {
+                        activeOfficialImeHold = false
+                        officialHoldRecovery.clearOnConfirmedSuccess()
+                    }
+                    instance.cancelOfficialHoldRecoveryTimer()
+                }
+                OfficialVoiceTriggerResult.OpenLessUiNotActive,
+                OfficialVoiceTriggerResult.AccessibilityNotRunning,
+                OfficialVoiceTriggerResult.TriggeredOverlay,
+                -> {
+                    val shouldRetry = synchronized(officialHoldLock) {
+                        if (activeOfficialImeHold) {
+                            officialHoldRecovery.arm(PendingCompanionAction.STOP_HOLD)
+                            officialHoldRecovery.resetAutoRetryBudget()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldRetry) {
+                        instance.scheduleOfficialHoldRecoveryTimer()
+                    }
+                }
+            }
+            return result
+        }
 
-        fun cancelOfficialOpenLessVoice(): OfficialVoiceTriggerResult =
-            activeInstance?.executeCancelOfficialOpenLessVoice()
-                ?: OfficialVoiceTriggerResult.AccessibilityNotRunning
+        fun cancelOfficialOpenLessVoice(): OfficialVoiceTriggerResult {
+            val instance = activeInstance
+            if (instance == null) {
+                synchronized(officialHoldLock) {
+                    if (activeOfficialImeHold) {
+                        officialHoldRecovery.arm(PendingCompanionAction.CANCEL_SESSION)
+                        officialHoldRecovery.resetAutoRetryBudget()
+                    }
+                }
+                return OfficialVoiceTriggerResult.AccessibilityNotRunning
+            }
+            val result = instance.executeCancelOfficialOpenLessVoice()
+            if (result == OfficialVoiceTriggerResult.TriggeredIme) {
+                synchronized(officialHoldLock) {
+                    activeOfficialImeHold = false
+                    officialHoldRecovery.clearOnConfirmedSuccess()
+                }
+                instance.cancelOfficialHoldRecoveryTimer()
+                return result
+            }
+            if (instance.readOfficialOpenLessImeState() == DictationState.Idle) {
+                synchronized(officialHoldLock) {
+                    activeOfficialImeHold = false
+                    officialHoldRecovery.clearOnConfirmedSuccess()
+                }
+                instance.cancelOfficialHoldRecoveryTimer()
+                return OfficialVoiceTriggerResult.AlreadyStopped
+            }
+            val shouldRetry = synchronized(officialHoldLock) {
+                if (activeOfficialImeHold) {
+                    officialHoldRecovery.arm(PendingCompanionAction.CANCEL_SESSION)
+                    officialHoldRecovery.resetAutoRetryBudget()
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldRetry) {
+                instance.scheduleOfficialHoldRecoveryTimer()
+            }
+            return result
+        }
 
         fun cancelActivePolish() {
             activeInstance?.cancelInFlightPolish()
