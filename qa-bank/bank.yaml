@@ -144,3 +144,41 @@ journeys:
     - F-6a4a30257bf1
     - F-38505d48fe91
     mutant_patch: qa-bank/mutants/receiver_auth_regression.patch
+- id: probe-cancel-fallback
+  title: Verify cancel path never delegates to voice trigger
+  surface: unit
+  cmd: bash qa-bank/scripts/probe-cancel-fallback.sh
+  script: qa-bank/scripts/probe-cancel-fallback.sh
+  timeout_secs: 60
+  retries: 0
+  tags:
+  - unit
+  - adopted-probe
+  - red-probe-verified
+  status: active
+  source_requirement: audit:qa5-20261231-003330
+  created_at: 2026-12-31T00:37:29.920228009+00:00
+  empirical:
+    mode: none
+    finding_id: F-e838b16d41b0
+    adopted_from_audit_id: qa5-20261231-003330
+    adopted_probe_cmd_sha256: d0c9444ad98e4760e3c197de9cda0b04621470e5acd7e122ab8d99c88d4aa4fb
+- id: android-session-id-collision-mutant-gate
+  title: External/local session ID collision and cancel dispatch mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite bridge
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-31T00:37:42.951025566+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-03196d0e63ae
+    - F-0166d5939434
+    - F-216098fed89f
+    mutant_patch: qa-bank/mutants/session_id_collision_regression.patch

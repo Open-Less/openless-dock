@@ -185,7 +185,7 @@ class DockAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        restoreSoftKeyboardIfOwned()
+        restoreSoftKeyboardIfOwned(forceClear = true)
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -240,25 +240,33 @@ class DockAccessibilityService : AccessibilityService() {
         val controller = runCatching { softKeyboardController }.getOrNull() ?: return
         if (shouldSuppress) {
             val currentMode = runCatching { controller.showMode }.getOrDefault(SHOW_MODE_AUTO)
+            // Only claim ownership if WE transition the keyboard from AUTO -> HIDDEN so we never
+            // hijack or later undo another accessibility service's pre-existing HIDDEN mode.
             if (currentMode != SHOW_MODE_HIDDEN) {
                 val ok = runCatching { controller.setShowMode(SHOW_MODE_HIDDEN) }.getOrDefault(false)
                 if (ok) {
                     weSuppressedSoftKeyboard = true
                     Log.i(TAG, "SOFT_KEYBOARD_MODE mode=HIDDEN")
                 }
-            } else {
-                weSuppressedSoftKeyboard = true
             }
         } else if (weSuppressedSoftKeyboard) {
-            restoreSoftKeyboardIfOwned()
+            restoreSoftKeyboardIfOwned(forceClear = false)
         }
     }
 
-    private fun restoreSoftKeyboardIfOwned() {
+    private fun restoreSoftKeyboardIfOwned(forceClear: Boolean = false) {
         if (!weSuppressedSoftKeyboard) return
-        val ok = runCatching { softKeyboardController.setShowMode(SHOW_MODE_AUTO) }.getOrDefault(false)
-        weSuppressedSoftKeyboard = false
-        Log.i(TAG, "SOFT_KEYBOARD_MODE mode=AUTO ok=$ok")
+        val controller = runCatching { softKeyboardController }.getOrNull()
+        val ok = if (controller != null) {
+            val alreadyAuto = runCatching { controller.showMode == SHOW_MODE_AUTO }.getOrDefault(false)
+            alreadyAuto || runCatching { controller.setShowMode(SHOW_MODE_AUTO) }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (ok || forceClear) {
+            weSuppressedSoftKeyboard = false
+        }
+        Log.i(TAG, "SOFT_KEYBOARD_MODE mode=AUTO ok=$ok forceClear=$forceClear")
     }
 
     private fun syncOfficialOpenLessImeStateIfVisible() {
@@ -295,6 +303,8 @@ class DockAccessibilityService : AccessibilityService() {
     }
 
     fun executeCancelOfficialOpenLessVoice(): OfficialVoiceTriggerResult {
+        // Strictly click only an explicit Cancel control — never delegate to voice toggle, which
+        // could accidentally commit/finish dictation or start a new recording when idle.
         findOfficialOpenLessImeNode(wantCancel = true)?.let { cancelBtn ->
             val ok = runCatching { cancelBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
             if (ok) {
@@ -302,7 +312,8 @@ class DockAccessibilityService : AccessibilityService() {
                 return OfficialVoiceTriggerResult.TriggeredIme
             }
         }
-        return executeTriggerOfficialOpenLessVoice()
+        Log.i(TAG, "OFFICIAL_INTEROP_CANCEL target=none")
+        return OfficialVoiceTriggerResult.OpenLessUiNotActive
     }
 
     private fun findOfficialOpenLessOverlayNode(): AccessibilityNodeInfo? {
@@ -447,14 +458,16 @@ class DockAccessibilityService : AccessibilityService() {
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
         val idPart = node.viewIdResourceName ?: node.className?.toString().orEmpty()
-        val unique = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            node.uniqueId.orEmpty()
+        val stableNodeId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !node.uniqueId.isNullOrEmpty()) {
+            node.uniqueId!!
         } else {
-            ""
+            // AccessibilityNodeInfo.hashCode() hashes underlying (mSourceNodeId, mWindowId),
+            // distinguishing distinct same-class EditTexts at identical coordinates on API < 33.
+            "node#${node.hashCode()}"
         }
         // Use stable top-left origin rather than mutable right/bottom so auto-growing multiline
         // editors retain identity when inserting newlines.
-        return "${node.windowId}|${node.packageName ?: ""}|$idPart|$unique|${bounds.left},${bounds.top}"
+        return "${node.windowId}|${node.packageName ?: ""}|$idPart|$stableNodeId|${bounds.left},${bounds.top}"
     }
 
     private fun syncUndoContext(node: AccessibilityNodeInfo): String {

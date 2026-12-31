@@ -76,6 +76,10 @@ object OfficialInteropStateParser {
  *   and releasing Hold unconditionally emits STOP for that session.
  */
 class DictationSessionTracker {
+    companion object {
+        internal const val MAX_VALID_SESSION_ID: Long = Long.MAX_VALUE / 2L
+    }
+
     private val seq = AtomicLong(0L)
 
     @Volatile
@@ -99,9 +103,15 @@ class DictationSessionTracker {
 
     fun currentIssuedSessionId(): Long = seq.get()
 
+    private fun allocateLocalSessionId(): Long {
+        val id = maxOf(seq.get(), latestExternalSessionId) + 1L
+        seq.set(id)
+        return id
+    }
+
     fun beginHold(): Long? {
         if (activeHoldSessionId != 0L) return null
-        val id = seq.incrementAndGet()
+        val id = allocateLocalSessionId()
         latestLocalSessionId = id
         ownerIsLocal = true
         activeHoldSessionId = id
@@ -128,7 +138,7 @@ class DictationSessionTracker {
 
     fun toggle(): Pair<Long, DictationState> {
         activeHoldSessionId = 0L
-        val id = seq.incrementAndGet()
+        val id = allocateLocalSessionId()
         latestLocalSessionId = id
         ownerIsLocal = true
         val next = when (state) {
@@ -141,13 +151,19 @@ class DictationSessionTracker {
         return id to next
     }
 
-    fun cancel(): Long {
+    fun nextCancelSessionId(): Long = allocateLocalSessionId()
+
+    fun commitCancel(sessionId: Long) {
         activeHoldSessionId = 0L
-        val id = seq.incrementAndGet()
-        latestLocalSessionId = id
+        latestLocalSessionId = maxOf(latestLocalSessionId, sessionId)
         ownerIsLocal = true
         sessionPhaseRank = 3
         state = DictationState.Idle
+    }
+
+    fun cancel(): Long {
+        val id = nextCancelSessionId()
+        commitCancel(id)
         return id
     }
 
@@ -158,7 +174,7 @@ class DictationSessionTracker {
             "idle" -> DictationState.Idle
             else -> return false
         }
-        if (incomingSessionId < 0L || incomingSessionId == Long.MAX_VALUE) {
+        if (incomingSessionId < 0L || incomingSessionId >= MAX_VALID_SESSION_ID) {
             return false
         }
         val incomingRank = phaseRankOf(parsed)
@@ -177,9 +193,13 @@ class DictationSessionTracker {
         }
 
         // Unversioned broadcast (sessionId == 0): advance current active session monotonically only;
-        // never reopen a completed/idle session.
+        // never reopen a completed/idle session and never allow a stale unversioned Idle to
+        // prematurely terminate a freshly started locally-versioned Recording session.
         if (incomingSessionId == 0L) {
             if (state == DictationState.Idle && parsed != DictationState.Idle) {
+                return false
+            }
+            if (ownerIsLocal && latestLocalSessionId > 0L && state == DictationState.Recording && parsed == DictationState.Idle) {
                 return false
             }
             if (incomingRank < sessionPhaseRank) {
@@ -365,10 +385,14 @@ object OpenLessAndroidBridge {
 
     fun cancelActiveSession(context: Context): Boolean {
         val verified = isVerifiedCompanionInstalled(context)
-        val sessionId = synchronized(lock) { tracker.cancel() }
+        val sessionId = synchronized(lock) { tracker.nextCancelSessionId() }
         if (verified) {
-            dispatchBridgeBroadcast(context, ACTION_DOCK_CANCEL, sessionId)
+            val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_CANCEL, sessionId)
+            if (!sent) {
+                return false
+            }
         }
+        synchronized(lock) { tracker.commitCancel(sessionId) }
         _dictationState.value = DictationState.Idle
         return verified
     }

@@ -1,6 +1,6 @@
 --- a/android/app/src/main/java/com/openless/dock/platform/DockAccessibilityService.kt
 +++ b/android/app/src/main/java/com/openless/dock/platform/DockAccessibilityService.kt
-@@ -384,7 +384,6 @@
+@@ -395,7 +395,6 @@
          val winList = runCatching { windows }.getOrNull().orEmpty()
          val eligible = winList
              .filter { win ->

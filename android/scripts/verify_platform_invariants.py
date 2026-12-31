@@ -63,6 +63,13 @@ def check_bridge_security() -> None:
     assert "incomingSessionId != activeHoldSessionId" in bridge_src, (
         "Active hold session must ignore stale/unrelated external broadcasts"
     )
+    assert "maxOf(seq.get(), latestExternalSessionId) + 1L" in bridge_src, (
+        "Local session ID allocation must advance strictly past latestExternalSessionId to prevent ID collisions"
+    )
+    m_cancel_active = re.search(r"fun cancelActiveSession\(.*?\n    \}", bridge_src, re.S)
+    assert m_cancel_active is not None and "if (!sent)" in m_cancel_active.group(0), (
+        "cancelActiveSession must verify broadcast dispatch success before committing Idle"
+    )
 
 
 def check_a11y_safety() -> None:
@@ -92,6 +99,10 @@ def check_a11y_safety() -> None:
     assert "SHOW_MODE_AUTO" in a11y_src and "SoftKeyboardPolicy.shouldSuppressSoftKeyboard" in a11y_src, (
         "Soft-keyboard suppression must be governed by SoftKeyboardPolicy and restore SHOW_MODE_AUTO cleanly"
     )
+    m_cancel_fn = re.search(r"fun executeCancelOfficialOpenLessVoice\(\).*?(?=\n    fun |\n    private fun )", a11y_src, re.S)
+    assert m_cancel_fn is not None and "executeTriggerOfficialOpenLessVoice()" not in m_cancel_fn.group(0), (
+        "executeCancelOfficialOpenLessVoice must never delegate to voice toggle trigger"
+    )
 
     ds_src = read(JAVA / "data" / "DeepSeekPolishClient.kt")
     assert "validateEndpoint" in ds_src and "api.deepseek.com" in ds_src, (
@@ -99,6 +110,9 @@ def check_a11y_safety() -> None:
     )
     assert 'finishReason.equals("stop", ignoreCase = true)' in ds_src, (
         "DeepSeekPolishClient must require finish_reason == stop"
+    )
+    assert "readBoundedUtf8" in ds_src and ".readText()" not in ds_src, (
+        "DeepSeekPolishClient must bound response body reads instead of calling unbounded readText()"
     )
 
 

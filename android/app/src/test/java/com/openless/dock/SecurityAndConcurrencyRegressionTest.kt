@@ -370,4 +370,49 @@ class SecurityAndConcurrencyRegressionTest {
         assertFalse(SoftKeyboardPolicy.shouldSuppressSoftKeyboard(activeOptIn, overlayServiceActive = false, overlayPermissionGranted = true))
         assertFalse(SoftKeyboardPolicy.shouldSuppressSoftKeyboard(activeOptIn, overlayServiceActive = true, overlayPermissionGranted = false))
     }
+
+    @Test
+    fun externalSessionIdsNeverCollideWithSubsequentLocalHoldOrToggleSessions() {
+        val tracker = DictationSessionTracker()
+        // Companion starts & finishes external session 1 before any local session
+        assertTrue(tracker.applyExternalState("recording", incomingSessionId = 1L))
+        assertTrue(tracker.applyExternalState("idle", incomingSessionId = 1L))
+
+        // First local hold must allocate an ID strictly greater than external watermark (1)
+        val localHoldId = tracker.beginHold()
+        assertNotNull(localHoldId)
+        assertTrue("Local hold ID ($localHoldId) must not collide with external session 1", localHoldId!! > 1L)
+
+        // Replaying old external Idle(1) must be rejected so endHold still dispatches STOP
+        assertFalse(tracker.applyExternalState("idle", incomingSessionId = 1L))
+        assertEquals(DictationState.Recording, tracker.state)
+        assertEquals(localHoldId, tracker.endHold())
+        assertEquals(DictationState.Processing, tracker.state)
+
+        // Stale unversioned Idle(0) must not terminate a newly started locally-versioned toggle Recording
+        tracker.applyExternalState("idle", incomingSessionId = localHoldId)
+        val (toggleBId, toggleState) = tracker.toggle()
+        assertEquals(DictationState.Recording, toggleState)
+        assertFalse(tracker.applyExternalState("idle", incomingSessionId = 0L))
+        assertEquals(DictationState.Recording, tracker.state)
+        assertTrue(tracker.applyExternalState("recording", incomingSessionId = toggleBId))
+        assertTrue(tracker.applyExternalState("idle", incomingSessionId = toggleBId))
+        assertEquals(DictationState.Idle, tracker.state)
+    }
+
+    @Test
+    fun deepSeekResponseReaderEnforcesStrictByteCap() {
+        val small = """{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}"""
+        assertEquals(
+            small,
+            DeepSeekPolishClient.readBoundedUtf8(small.byteInputStream(Charsets.UTF_8), maxResponseBytes = 1024),
+        )
+        val oversized = ByteArray(2048) { 'a'.code.toByte() }
+        try {
+            DeepSeekPolishClient.readBoundedUtf8(oversized.inputStream(), maxResponseBytes = 1024)
+            fail("Expected oversized polish response rejection")
+        } catch (_: IllegalStateException) {
+            // expected
+        }
+    }
 }

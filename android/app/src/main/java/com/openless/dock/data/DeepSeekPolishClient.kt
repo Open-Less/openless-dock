@@ -2,8 +2,8 @@ package com.openless.dock.data
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -21,6 +21,7 @@ import java.util.Locale
 object DeepSeekPolishClient {
     private const val DEFAULT_ENDPOINT = "https://api.deepseek.com/chat/completions"
     private const val DEFAULT_MODEL = "deepseek-chat"
+    internal const val MAX_RESPONSE_BYTES = 256 * 1024
     private val ALLOWED_HOSTS = setOf("api.deepseek.com")
 
     @Volatile
@@ -91,6 +92,22 @@ object DeepSeekPolishClient {
         return content
     }
 
+    internal fun readBoundedUtf8(input: InputStream, maxResponseBytes: Int = MAX_RESPONSE_BYTES): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxResponseBytes) {
+                throw IllegalStateException("Polish response exceeded $maxResponseBytes byte safety limit")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
     fun polishBlocking(
         rawText: String,
         apiKeyOverride: String? = null,
@@ -124,7 +141,7 @@ object DeepSeekPolishClient {
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val responseText = stream?.use { input ->
-                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+                    readBoundedUtf8(input, MAX_RESPONSE_BYTES)
                 }.orEmpty()
 
                 if (code !in 200..299) {

@@ -532,8 +532,10 @@ class DockOverlayService : Service() {
             CompanionLinkMode.Standalone,
             -> OpenLessAndroidBridge.cancelActiveSession(this)
             CompanionLinkMode.OfficialInterop -> {
-                DockAccessibilityService.cancelOfficialOpenLessVoice()
-                OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                val res = DockAccessibilityService.cancelOfficialOpenLessVoice()
+                if (res == OfficialVoiceTriggerResult.TriggeredIme) {
+                    OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                }
             }
         }
     }
