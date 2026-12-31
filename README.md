@@ -72,7 +72,13 @@ The native Windows toolbar keeps the cursor in your app as you tap or drag. Tap 
 
 ---
 
-## Live Bilingual Settings (`EN` / `简体中文`)
+## Dual-Platform Brand Identity & Live Bilingual Settings (`EN` / `简体中文`)
+
+Both Windows (`.ico` exe, taskbar, system tray, Settings header) and Android (adaptive launcher icon, monochrome status-bar icon, Settings header) share one unified OpenLess-family brand mark — an open graphite precision ring paired with the vertical matte-graphite mini-dock capsule and cobalt voice orb:
+
+| Unified Brand Mark (`256px` → `16px`) | Windows 10 Live Settings & Titlebar Icon | Android 14 App Drawer (Side-by-Side with OpenLess) |
+| :---: | :---: | :---: |
+| ![OpenLess Dock Brand Mark](docs/assets/openless-dock-logo-preview.png) | ![OpenLess Dock Windows 10 New Brand Logo Settings](docs/assets/win10-new-logo-settings.png) | ![Android 14 App Drawer Official OpenLess and OpenLess Dock Icons](docs/assets/android-v2-new-logo-drawer.png) |
 
 Button toggles, orientation, size preset, visibility mode, voice trigger mode, opacity, edge snap, idle dim, taskbar toggle, and UI language all **apply live with zero restart**:
 
@@ -90,7 +96,7 @@ By default, OpenLess Dock anchors cleanly to the **system tray**, and the **bott
   1. **Tray / dock right-click menu**: check or uncheck **Taskbar Toggle Pill (Touch)**;
   2. **Settings panel**: toggle **Taskbar Toggle** live (runs zero background timers when off);
   3. [CLI commands](#configuration--cli-verbs) include `--toggle-pill`, `--show-pill`, and `--hide-pill`.
-- **Direct system tray control**: left-click toggles dock visibility; double-click opens Settings (tablet users can drag the blue mic icon out of the `^` overflow tray onto the visible taskbar).
+- **Direct system tray control**: left-click toggles dock visibility; double-click opens Settings (tablet users can drag the OpenLess Dock brand icon out of the `^` overflow tray onto the visible taskbar).
 
 ![OpenLess Dock Windows 11 optional bottom taskbar toggle pill active vs hidden](docs/assets/taskbar-toggle-en.png)
 
@@ -105,13 +111,17 @@ By default, OpenLess Dock anchors cleanly to the **system tray**, and the **bott
 
 ---
 
-## Android Companion (`android/` · Verified on Android 14 API 34)
+## Android Companion (`android/` · Verified Live with Official OpenLess on Android 14 API 34)
 
-Native **Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService`** companion sharing the exact `schemaVersion = 4` config contract, shadowless matte-graphite capsule, flush `24×56dp` edge ear, Hold-to-Talk zero-drag policy, `"Text Input"` auto-visibility (including Jetpack Compose virtual semantics trees), and signature-authenticated OpenLess Intent bridge ([`android/README.md`](android/README.md)):
+Native **Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService`** companion sharing the exact `schemaVersion = 4` config contract, desktop-matched concentric stadium pill & circular icons, live **Vertical / Horizontal** orientation and **Compact / Medium / Large** sizing, flush `24×56dp` mic bezel ear, Hold-to-Talk zero-drag policy, `"Text Input"` auto-visibility, and **dual-mode OpenLess Android integration** (verified live with unmodified official `OpenLess_2.0.5-Beta.1` + signature-authenticated Route A Intent bridge; see [`android/README.md`](android/README.md)):
 
-| Live Sandbox & Floating Dock | Flush `24×56dp` Edge Ear | Live Bilingual Settings (`EN`) |
+| Official OpenLess Live Recording Interop | Horizontal Stadium Pill (`Medium` / `Large`) | Desktop-Matched Settings & Bezel Ear |
 | :---: | :---: | :---: |
-| ![Android 14 Live Sandbox & Floating Dock](docs/assets/android-sandbox-live.png) | ![Android 14 Collapsed Edge Ear](docs/assets/android-collapsed-ear.png) | ![Android 14 English Settings](docs/assets/android-settings-en.png) |
+| ![Android 14 Real Official OpenLess Live Recording Interop](docs/assets/android-v2-openless-interop-recording.png) | ![Android 14 Horizontal Stadium Pill](docs/assets/android-v2-horizontal-dock.png) | ![Android 14 Desktop-Matched Settings & Official OpenLess Detection](docs/assets/android-v2-settings-icons-zh.png) |
+
+| Launcher Icon & 5-Key Vertical Pill | Flush `24×56dp` Mic Bezel Ear | Processing Wave Dots |
+| :---: | :---: | :---: |
+| ![Android 14 Launcher Icon & 5-Key Vertical Pill](docs/assets/android-v2-launcher-and-dock.png) | ![Android 14 Collapsed Mic Bezel Ear](docs/assets/android-v2-collapsed-ear.png) | ![Android 14 Processing Wave Dots](docs/assets/android-v2-openless-interop-processing.png) |
 
 ---
 

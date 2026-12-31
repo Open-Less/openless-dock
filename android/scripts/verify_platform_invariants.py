@@ -101,10 +101,10 @@ def check_overlay_lifecycle() -> None:
     m_destroy = re.search(r"override fun onDestroy\(\)\s*\{(.*?)super\.onDestroy\(\)", overlay_src, re.S)
     assert m_destroy is not None, "Could not locate DockOverlayService.onDestroy"
     destroy_body = m_destroy.group(1)
-    assert "pendingDeferredHoldStop" in destroy_body and "stopDictationForHold" in destroy_body, (
+    assert "pendingDeferredHoldStop" in destroy_body and ("stopDictationForHold" in destroy_body or "stopVoiceHoldAcrossModes" in destroy_body), (
         "onDestroy must flush any pending deferred hold STOP before clearing callbacks"
     )
-    assert "hasActiveHold()" in destroy_body and "cancelActiveSession" in destroy_body, (
+    assert "hasActiveHold()" in destroy_body and ("cancelActiveSession" in destroy_body or "cancelVoiceAcrossModes" in destroy_body), (
         "onDestroy must cancel owned active companion hold instead of abandoning recording"
     )
     assert "setStateInternal(DictationState.Idle)" in destroy_body, (
@@ -113,9 +113,12 @@ def check_overlay_lifecycle() -> None:
     assert destroy_body.index("pendingDeferredHoldStop") < destroy_body.index("removeCallbacksAndMessages"), (
         "onDestroy must flush pending hold STOP before removeCallbacksAndMessages(null)"
     )
+    assert "OpenLessAndroidBridge.stopDictationForHold(this)" in overlay_src and "OpenLessAndroidBridge.cancelActiveSession(this)" in overlay_src, (
+        "Overlay lifecycle helpers must still delegate SignedBridge hold stop/cancel to OpenLessAndroidBridge"
+    )
 
     m_down = re.search(r"MotionEvent\.ACTION_DOWN\s*->\s*\{(.*?)MotionEvent\.ACTION_MOVE", overlay_src, re.S)
-    assert m_down is not None and "if (pendingDeferredHoldStop)" in m_down.group(1) and "stopDictationForHold" in m_down.group(1), (
+    assert m_down is not None and "if (pendingDeferredHoldStop)" in m_down.group(1) and ("stopDictationForHold" in m_down.group(1) or "stopVoiceHoldAcrossModes" in m_down.group(1)), (
         "ACTION_DOWN must flush pendingDeferredHoldStop instead of silently discarding deferred STOP"
     )
 

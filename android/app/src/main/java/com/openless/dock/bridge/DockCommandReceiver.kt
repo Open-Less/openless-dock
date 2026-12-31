@@ -137,6 +137,38 @@ class DockCommandReceiver : BroadcastReceiver() {
                         ConfigStore.update(context) { it.copy(language = "zh-CN") }
                         DockOverlayService.requestRefresh(context)
                     }
+                    "ori_h" -> {
+                        ConfigStore.update(context) { it.copy(orientation = "horizontal", collapsed = false) }
+                        DockOverlayService.startOrUpdate(context)
+                    }
+                    "ori_v" -> {
+                        ConfigStore.update(context) { it.copy(orientation = "vertical", collapsed = false) }
+                        DockOverlayService.startOrUpdate(context)
+                    }
+                    "size_compact" -> {
+                        ConfigStore.update(context) { it.copy(sizePreset = "compact", collapsed = false) }
+                        DockOverlayService.startOrUpdate(context)
+                    }
+                    "size_medium" -> {
+                        ConfigStore.update(context) { it.copy(sizePreset = "medium", collapsed = false) }
+                        DockOverlayService.startOrUpdate(context)
+                    }
+                    "size_large" -> {
+                        ConfigStore.update(context) { it.copy(sizePreset = "large", collapsed = false) }
+                        DockOverlayService.startOrUpdate(context)
+                    }
+                    "reset_pos" -> {
+                        ConfigStore.update(context) {
+                            it.copy(
+                                anchorEdge = "right",
+                                anchorYRatio = 0.60,
+                                freeXRatio = 0.96,
+                                collapsed = false,
+                                hasCustomPosition = false,
+                            )
+                        }
+                        DockOverlayService.startOrUpdate(context)
+                    }
                     "enable_all_buttons" -> {
                         ConfigStore.update(context) {
                             it.copy(

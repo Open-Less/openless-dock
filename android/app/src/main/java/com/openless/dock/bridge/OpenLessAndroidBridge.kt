@@ -10,6 +10,61 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicLong
 
+enum class CompanionLinkMode {
+    /** Same-signature OpenLess companion with full Route A Intent/Broadcast protocol. */
+    SignedBridge,
+
+    /** Official OpenLess package installed under a different signing key; bridged via Accessibility UI interop. */
+    OfficialInterop,
+
+    /** OpenLess package not installed; Dock operates as standalone floating keypad. */
+    Standalone,
+}
+
+/**
+ * Pure parser mapping official OpenLess Android Accessibility/Notification hints to DictationState.
+ */
+object OfficialInteropStateParser {
+    private val imeRecordingLabels = setOf("finish dictation", "结束听写")
+    private val imeProcessingLabels = setOf("processing dictation", "正在处理听写")
+    private val imeIdleLabels = setOf("start dictation", "开始听写", "voice input", "语音输入", "语音输入 / voice input")
+    private val imeCancelLabels = setOf("cancel dictation", "取消听写")
+
+    fun parseImeVoiceContentDescription(desc: String?): DictationState? {
+        val norm = desc?.trim()?.lowercase().orEmpty()
+        return when {
+            norm in imeRecordingLabels -> DictationState.Recording
+            norm in imeProcessingLabels -> DictationState.Processing
+            norm in imeIdleLabels -> DictationState.Idle
+            else -> null
+        }
+    }
+
+    fun isImeVoiceButtonDescription(desc: String?): Boolean =
+        parseImeVoiceContentDescription(desc) != null
+
+    fun isImeCancelButtonDescription(desc: String?): Boolean {
+        val norm = desc?.trim()?.lowercase().orEmpty()
+        return norm in imeCancelLabels
+    }
+
+    fun parseNotificationOrToastText(text: String?): DictationState? {
+        val norm = text?.trim()?.lowercase().orEmpty()
+        if (norm.isEmpty()) return null
+        return when {
+            norm.contains("已取消") || norm.contains("cancelled") || norm.contains("canceled") ||
+                norm.contains("失败") || norm.contains("错误") || norm.contains("未就绪") ||
+                norm.contains("权限") || norm.contains("未配置") || norm.contains("not configured") ||
+                norm.contains("failed") || norm.contains("error") ->
+                DictationState.Idle
+            norm.contains("录音中") || norm.contains("recording") -> DictationState.Recording
+            norm.contains("转写") || norm.contains("润色") || norm.contains("transcribing") || norm.contains("polishing") ->
+                DictationState.Processing
+            else -> null
+        }
+    }
+}
+
 /**
  * Pure session-monotonic state tracker separating hold-session ownership from stale/out-of-order
  * external broadcasts:
@@ -190,8 +245,11 @@ class DictationSessionTracker {
 
 /**
  * Route A companion bridge between standalone OpenLess Dock and OpenLess Android (com.openless.app).
- * Verifies matching signing certificates via PackageManager.checkSignatures before trusting or
- * routing companion broadcasts so an impostor/incompatible package cannot spoof or suppress fallback.
+ * - SignedBridge: verifies matching signing certificates via PackageManager.checkSignatures before
+ *   trusting or routing signature-protected companion broadcasts.
+ * - OfficialInterop: when official com.openless.app is installed with a different signing certificate,
+ *   never sends/accepts privileged broadcasts; DockOverlayService delegates UI clicks through
+ *   DockAccessibilityService to OpenLess's official overlay bubble or IME voice button.
  */
 object OpenLessAndroidBridge {
     const val OPENLESS_PACKAGE = "com.openless.app"
@@ -215,6 +273,25 @@ object OpenLessAndroidBridge {
 
     fun isOpenLessInstalled(context: Context): Boolean = isVerifiedCompanionInstalled(context)
 
+    fun isAnyOpenLessPackageInstalled(context: Context): Boolean = try {
+        val pm = context.packageManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(OPENLESS_PACKAGE, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(OPENLESS_PACKAGE, 0)
+        }
+        true
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun detectLinkMode(context: Context): CompanionLinkMode = when {
+        isVerifiedCompanionInstalled(context) -> CompanionLinkMode.SignedBridge
+        isAnyOpenLessPackageInstalled(context) -> CompanionLinkMode.OfficialInterop
+        else -> CompanionLinkMode.Standalone
+    }
+
     fun isVerifiedCompanionInstalled(context: Context): Boolean = try {
         val pm = context.packageManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -232,7 +309,7 @@ object OpenLessAndroidBridge {
     fun hasActiveHold(): Boolean = synchronized(lock) { tracker.hasActiveHold() }
 
     fun openOpenLessApp(context: Context): Boolean {
-        if (!isVerifiedCompanionInstalled(context)) return false
+        if (!isAnyOpenLessPackageInstalled(context)) return false
         val launch = context.packageManager.getLaunchIntentForPackage(OPENLESS_PACKAGE) ?: return false
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching {
@@ -245,7 +322,12 @@ object OpenLessAndroidBridge {
         val verified = isVerifiedCompanionInstalled(context)
         val (sessionId, next) = synchronized(lock) { tracker.toggle() }
         if (verified) {
-            dispatchBridgeBroadcast(context, ACTION_DOCK_TOGGLE, sessionId)
+            val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_TOGGLE, sessionId)
+            if (!sent) {
+                synchronized(lock) { tracker.forceState(DictationState.Idle) }
+                _dictationState.value = DictationState.Idle
+                return false
+            }
         }
         _dictationState.value = next
         return verified
@@ -255,7 +337,12 @@ object OpenLessAndroidBridge {
         val verified = isVerifiedCompanionInstalled(context)
         val sessionId = synchronized(lock) { tracker.beginHold() } ?: return verified
         if (verified) {
-            dispatchBridgeBroadcast(context, ACTION_DOCK_START, sessionId)
+            val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_START, sessionId)
+            if (!sent) {
+                synchronized(lock) { tracker.forceState(DictationState.Idle) }
+                _dictationState.value = DictationState.Idle
+                return false
+            }
         }
         _dictationState.value = DictationState.Recording
         return verified
@@ -265,7 +352,12 @@ object OpenLessAndroidBridge {
         val verified = isVerifiedCompanionInstalled(context)
         val sessionId = synchronized(lock) { tracker.endHold() } ?: return verified
         if (verified) {
-            dispatchBridgeBroadcast(context, ACTION_DOCK_STOP, sessionId)
+            val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_STOP, sessionId)
+            if (!sent) {
+                synchronized(lock) { tracker.forceState(DictationState.Idle) }
+                _dictationState.value = DictationState.Idle
+                return false
+            }
         }
         _dictationState.value = DictationState.Processing
         return verified
@@ -284,9 +376,9 @@ object OpenLessAndroidBridge {
     fun triggerSelectionPolish(context: Context): Boolean {
         val verified = isVerifiedCompanionInstalled(context)
         if (verified) {
-            dispatchBridgeBroadcast(context, ACTION_DOCK_POLISH, sessionId = 0L)
+            return dispatchBridgeBroadcast(context, ACTION_DOCK_POLISH, sessionId = 0L)
         }
-        return verified
+        return false
     }
 
     fun onExternalStateUpdate(rawState: String?, sessionId: Long = 0L): Boolean {
@@ -297,16 +389,25 @@ object OpenLessAndroidBridge {
         return accepted
     }
 
+    fun onOfficialInteropStateHint(context: Context, state: DictationState) {
+        if (detectLinkMode(context) != CompanionLinkMode.OfficialInterop) return
+        synchronized(lock) { tracker.forceState(state) }
+        _dictationState.value = state
+    }
+
     fun setStateInternal(state: DictationState) {
         synchronized(lock) { tracker.forceState(state) }
         _dictationState.value = state
     }
 
-    private fun dispatchBridgeBroadcast(context: Context, action: String, sessionId: Long) {
+    private fun dispatchBridgeBroadcast(context: Context, action: String, sessionId: Long): Boolean {
         val intent = Intent(action).apply {
             setPackage(OPENLESS_PACKAGE)
             putExtra(EXTRA_SESSION_ID, sessionId)
         }
-        runCatching { context.sendBroadcast(intent, PERMISSION_DOCK_BRIDGE) }
+        return runCatching {
+            context.sendBroadcast(intent, PERMISSION_DOCK_BRIDGE)
+            true
+        }.getOrDefault(false)
     }
 }

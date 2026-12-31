@@ -1,6 +1,6 @@
 --- a/android/app/src/main/java/com/openless/dock/platform/DockOverlayService.kt
 +++ b/android/app/src/main/java/com/openless/dock/platform/DockOverlayService.kt
-@@ -978,13 +978,8 @@
+@@ -1093,12 +1093,8 @@
  
                      // Flush any pending deferred hold STOP before handling a new touch so rapid
                      // follow-up taps (e.g. Backspace) never discard a scheduled companion STOP.
@@ -8,8 +8,7 @@
 -                        deferredStopRunnable?.let { mainHandler.removeCallbacks(it) }
 -                        deferredStopRunnable = null
 -                        pendingDeferredHoldStop = false
--                        OpenLessAndroidBridge.stopDictationForHold(context)
--                        scheduleStandaloneProcessingReset()
+-                        stopVoiceHoldAcrossModes()
 -                    }
 +                    deferredStopRunnable?.let { mainHandler.removeCallbacks(it) }
 +                    deferredStopRunnable = null

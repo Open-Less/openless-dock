@@ -27,16 +27,28 @@ foreach ($procName in @("OpenLessDock", "OpenLessTouch", "VoiceFloat")) {
 }
 Start-Sleep -Milliseconds 350
 
-& $csc /nologo /target:winexe /optimize+ /utf8output /out:$exe `
-    /r:System.dll `
-    /r:System.Core.dll `
-    /r:System.Drawing.dll `
-    /r:System.Windows.Forms.dll `
-    /r:System.Web.Extensions.dll `
-    /r:"$wpf\UIAutomationClient.dll" `
-    /r:"$wpf\UIAutomationTypes.dll" `
-    /r:"$wpf\WindowsBase.dll" `
-    $sources
+$iconPath = Join-Path $root "assets\openless-dock.ico"
+$cscArgs = @(
+    "/nologo",
+    "/target:winexe",
+    "/optimize+",
+    "/utf8output",
+    "/out:$exe",
+    "/r:System.dll",
+    "/r:System.Core.dll",
+    "/r:System.Drawing.dll",
+    "/r:System.Windows.Forms.dll",
+    "/r:System.Web.Extensions.dll",
+    "/r:$wpf\UIAutomationClient.dll",
+    "/r:$wpf\UIAutomationTypes.dll",
+    "/r:$wpf\WindowsBase.dll"
+)
+if (Test-Path $iconPath) {
+    $cscArgs += "/win32icon:$iconPath"
+}
+$cscArgs += $sources
+
+& $csc @cscArgs
 
 if ($LASTEXITCODE -ne 0) {
     throw "OpenLessDock compilation failed with exit code $LASTEXITCODE"

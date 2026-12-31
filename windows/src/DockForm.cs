@@ -1765,24 +1765,39 @@ namespace OpenLessDock
             GlyphRenderer.DrawIcon(g, slot.Kind, gBox, iconColor, stroke, _bridge.State, _pulseStep);
         }
 
-        private static Icon BuildTrayIcon()
+        internal static Icon BuildBrandIcon()
         {
             try
             {
-                using (var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
+                using (var bmp = new Bitmap(48, 48, PixelFormat.Format32bppArgb))
                 using (var g = Graphics.FromImage(bmp))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
-                    using (var bg = new SolidBrush(UiTheme.Accent))
-                        g.FillEllipse(bg, 2, 2, 28, 28);
-                    GlyphRenderer.DrawIcon(g, DockButtonKind.Voice, new RectangleF(8, 8, 16, 16), Color.White, 2.0f, DictationState.Idle, 0);
-                    return Icon.FromHandle(bmp.GetHicon());
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    GlyphRenderer.DrawBrandMark(g, new RectangleF(1f, 1f, 46f, 46f), true);
+                    IntPtr hIcon = bmp.GetHicon();
+                    try
+                    {
+                        using (var wrapped = Icon.FromHandle(hIcon))
+                        {
+                            return (Icon)wrapped.Clone();
+                        }
+                    }
+                    finally
+                    {
+                        NativeInput.DestroyIcon(hIcon);
+                    }
                 }
             }
             catch
             {
                 return SystemIcons.Application;
             }
+        }
+
+        private static Icon BuildTrayIcon()
+        {
+            return BuildBrandIcon();
         }
 
         protected override void Dispose(bool disposing)
@@ -1802,6 +1817,8 @@ namespace OpenLessDock
                     _cachedBitmap = null;
                 }
                 _tray.Visible = false;
+                if (_tray.Icon != null && _tray.Icon != SystemIcons.Application)
+                    _tray.Icon.Dispose();
                 _tray.Dispose();
                 if (_taskbarAnchor != null && !_taskbarAnchor.IsDisposed)
                 {

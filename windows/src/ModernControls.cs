@@ -248,6 +248,80 @@ namespace OpenLessDock
                 });
             }
         }
+
+        /// <summary>
+        /// Draws the OpenLess Dock brand mark (OpenLess open graphite ring + vertical mini-dock capsule
+        /// with cobalt voice orb and two action dots) for tray icons, window icons, and settings headers.
+        /// </summary>
+        public static void DrawBrandMark(Graphics g, RectangleF box, bool withSquircleBg)
+        {
+            float s = Math.Min(box.Width, box.Height);
+            float ox = box.X + (box.Width - s) / 2f;
+            float oy = box.Y + (box.Height - s) / 2f;
+
+            if (withSquircleBg)
+            {
+                float pad = s * 0.045f;
+                float rad = s * 0.225f;
+                var bgRect = new RectangleF(ox + pad, oy + pad, s - pad * 2f, s - pad * 2f);
+                using (var bgPath = UiTheme.RoundedRect(bgRect, rad))
+                using (var bgBrush = new LinearGradientBrush(bgRect, Color.White, Color.FromArgb(244, 247, 251), 90f))
+                using (var rimPen = new Pen(Color.FromArgb(26, 15, 23, 42), Math.Max(0.8f, s * 0.025f)))
+                {
+                    g.FillPath(bgBrush, bgPath);
+                    g.DrawPath(rimPen, bgPath);
+                }
+            }
+
+            float cx = ox + s * 0.455f;
+            float cy = oy + s * 0.50f;
+            float rMid = s * 0.258f;
+            float ringW = Math.Max(1.8f, s * 0.082f);
+            var ringRect = new RectangleF(cx - rMid, cy - rMid, rMid * 2f, rMid * 2f);
+
+            using (var ringGrad = new LinearGradientBrush(
+                new PointF(ox, oy + s),
+                new PointF(ox + s, oy),
+                Color.FromArgb(17, 21, 30),
+                Color.FromArgb(58, 67, 86)))
+            using (var ringPen = new Pen(ringGrad, ringW))
+            {
+                ringPen.StartCap = LineCap.Flat;
+                ringPen.EndCap = LineCap.Flat;
+                g.DrawArc(ringPen, ringRect, 52f, 256f);
+            }
+
+            float pw = s * 0.185f;
+            float ph = s * 0.445f;
+            float px = ox + s * 0.735f - pw / 2f;
+            float py = cy - ph / 2f;
+            var dockRect = new RectangleF(px, py, pw, ph);
+
+            using (var dockPath = UiTheme.RoundedRect(dockRect, pw / 2f))
+            using (var dockBrush = new LinearGradientBrush(dockRect, Color.FromArgb(51, 59, 77), Color.FromArgb(20, 24, 34), 90f))
+            {
+                g.FillPath(dockBrush, dockPath);
+            }
+
+            float dcx = px + pw / 2f;
+            float orbR = pw * 0.35f;
+            float topY = py + pw * 0.50f;
+            var orbRect = new RectangleF(dcx - orbR, topY - orbR, orbR * 2f, orbR * 2f);
+            using (var orbBrush = new LinearGradientBrush(orbRect, Color.FromArgb(59, 130, 246), Color.FromArgb(26, 92, 230), 90f))
+            {
+                g.FillEllipse(orbBrush, orbRect);
+            }
+
+            float dotR = Math.Max(0.8f, pw * 0.145f);
+            float midY = cy + ph * 0.085f;
+            float botY = py + ph - pw * 0.43f;
+            using (var d1 = new SolidBrush(Color.FromArgb(242, 235, 240, 248)))
+            using (var d2 = new SolidBrush(Color.FromArgb(220, 156, 168, 186)))
+            {
+                g.FillEllipse(d1, dcx - dotR, midY - dotR, dotR * 2f, dotR * 2f);
+                g.FillEllipse(d2, dcx - dotR, botY - dotR, dotR * 2f, dotR * 2f);
+            }
+        }
     }
 
     public sealed class ModernToggle : Control

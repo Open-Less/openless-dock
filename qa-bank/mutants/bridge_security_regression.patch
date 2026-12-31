@@ -1,6 +1,6 @@
 --- a/android/app/src/main/java/com/openless/dock/bridge/OpenLessAndroidBridge.kt
 +++ b/android/app/src/main/java/com/openless/dock/bridge/OpenLessAndroidBridge.kt
-@@ -100,8 +100,7 @@
+@@ -155,8 +155,7 @@
          val parsed = when (rawState?.trim()?.lowercase()) {
              "recording" -> DictationState.Recording
              "processing" -> DictationState.Processing

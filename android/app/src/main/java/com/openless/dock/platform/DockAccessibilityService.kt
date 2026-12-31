@@ -12,7 +12,11 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.openless.dock.BuildConfig
+import com.openless.dock.bridge.CompanionLinkMode
+import com.openless.dock.bridge.OfficialInteropStateParser
+import com.openless.dock.bridge.OpenLessAndroidBridge
 import com.openless.dock.data.DeepSeekPolishClient
+import com.openless.dock.model.DictationState
 import com.openless.dock.model.PolishApplyGuard
 import com.openless.dock.model.RuntimePolishPolicy
 import com.openless.dock.model.TextEditLogic
@@ -23,6 +27,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
+
+enum class OfficialVoiceTriggerResult {
+    TriggeredOverlay,
+    TriggeredIme,
+    OpenLessUiNotActive,
+    AccessibilityNotRunning,
+}
 
 /**
  * Undo entry bound strictly to the exact post-edit text produced by OpenLess Dock so Undo can
@@ -143,7 +154,19 @@ class DockAccessibilityService : AccessibilityService() {
                 mainHandler.removeCallbacks(debouncedRefreshRunnable)
                 mainHandler.postDelayed(debouncedRefreshRunnable, 45L)
             }
+            AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> {
+                handleOfficialOpenLessNotification(event)
+            }
         }
+    }
+
+    private fun handleOfficialOpenLessNotification(event: AccessibilityEvent) {
+        if (event.packageName?.toString() != OpenLessAndroidBridge.OPENLESS_PACKAGE) return
+        if (OpenLessAndroidBridge.detectLinkMode(this) != CompanionLinkMode.OfficialInterop) return
+        val combined = event.text.joinToString(" ") { it?.toString().orEmpty() }
+        val hint = OfficialInteropStateParser.parseNotificationOrToastText(combined) ?: return
+        OpenLessAndroidBridge.onOfficialInteropStateHint(this, hint)
+        Log.i(TAG, "OFFICIAL_INTEROP_STATE source=notification state=$hint")
     }
 
     override fun onInterrupt() {
@@ -187,6 +210,111 @@ class DockAccessibilityService : AccessibilityService() {
             Log.i(TAG, "A11Y_FOCUS editable=$hasFocus")
             DockOverlayService.requestRefresh(this)
         }
+        syncOfficialOpenLessImeStateIfVisible()
+    }
+
+    private fun syncOfficialOpenLessImeStateIfVisible() {
+        if (OpenLessAndroidBridge.detectLinkMode(this) != CompanionLinkMode.OfficialInterop) return
+        val imeVoiceNode = findOfficialOpenLessImeNode(wantCancel = false) ?: return
+        val parsed = OfficialInteropStateParser.parseImeVoiceContentDescription(
+            imeVoiceNode.contentDescription?.toString(),
+        ) ?: return
+        if (OpenLessAndroidBridge.dictationState.value != parsed) {
+            OpenLessAndroidBridge.onOfficialInteropStateHint(this, parsed)
+            Log.i(TAG, "OFFICIAL_INTEROP_STATE source=ime_desc state=$parsed")
+        }
+    }
+
+    fun executeTriggerOfficialOpenLessVoice(): OfficialVoiceTriggerResult {
+        // 1. Prefer live OpenLess IME voice control if OpenLess keyboard is visible
+        findOfficialOpenLessImeNode(wantCancel = false)?.let { imeBtn ->
+            val ok = runCatching { imeBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            if (ok) {
+                Log.i(TAG, "OFFICIAL_INTEROP_TRIGGER target=ime ok=true")
+                return OfficialVoiceTriggerResult.TriggeredIme
+            }
+        }
+        // 2. Otherwise click OpenLess's official floating overlay bubble (contentDescription == "OpenLess")
+        findOfficialOpenLessOverlayNode()?.let { overlayNode ->
+            val ok = runCatching { overlayNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            if (ok) {
+                Log.i(TAG, "OFFICIAL_INTEROP_TRIGGER target=overlay ok=true")
+                return OfficialVoiceTriggerResult.TriggeredOverlay
+            }
+        }
+        Log.i(TAG, "OFFICIAL_INTEROP_TRIGGER target=none")
+        return OfficialVoiceTriggerResult.OpenLessUiNotActive
+    }
+
+    fun executeCancelOfficialOpenLessVoice(): OfficialVoiceTriggerResult {
+        findOfficialOpenLessImeNode(wantCancel = true)?.let { cancelBtn ->
+            val ok = runCatching { cancelBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            if (ok) {
+                Log.i(TAG, "OFFICIAL_INTEROP_CANCEL target=ime_cancel ok=true")
+                return OfficialVoiceTriggerResult.TriggeredIme
+            }
+        }
+        return executeTriggerOfficialOpenLessVoice()
+    }
+
+    private fun findOfficialOpenLessOverlayNode(): AccessibilityNodeInfo? {
+        val winList = runCatching { windows }.getOrNull().orEmpty()
+        for (win in winList) {
+            if (win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+            val root = runCatching { win.root }.getOrNull() ?: continue
+            if (root.packageName?.toString() != OpenLessAndroidBridge.OPENLESS_PACKAGE) continue
+            val match = findNodeInBoundedTree(root) { node ->
+                node.packageName?.toString() == OpenLessAndroidBridge.OPENLESS_PACKAGE &&
+                    node.isClickable &&
+                    node.isEnabled &&
+                    node.contentDescription?.toString().equals("OpenLess", ignoreCase = true)
+            }
+            if (match != null) return match
+        }
+        return null
+    }
+
+    private fun findOfficialOpenLessImeNode(wantCancel: Boolean): AccessibilityNodeInfo? {
+        val winList = runCatching { windows }.getOrNull().orEmpty()
+        for (win in winList) {
+            if (win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+            val root = runCatching { win.root }.getOrNull() ?: continue
+            if (root.packageName?.toString() != OpenLessAndroidBridge.OPENLESS_PACKAGE) continue
+            val match = findNodeInBoundedTree(root) { node ->
+                if (node.packageName?.toString() != OpenLessAndroidBridge.OPENLESS_PACKAGE) return@findNodeInBoundedTree false
+                if (!node.isClickable || !node.isEnabled) return@findNodeInBoundedTree false
+                val desc = node.contentDescription?.toString()
+                if (wantCancel) {
+                    OfficialInteropStateParser.isImeCancelButtonDescription(desc)
+                } else {
+                    OfficialInteropStateParser.isImeVoiceButtonDescription(desc)
+                }
+            }
+            if (match != null) return match
+        }
+        return null
+    }
+
+    private fun findNodeInBoundedTree(
+        root: AccessibilityNodeInfo,
+        predicate: (AccessibilityNodeInfo) -> Boolean,
+    ): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.addLast(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < MAX_BFS_VISITED) {
+            val node = queue.removeFirst()
+            visited++
+            if (predicate(node)) return node
+            val remainingCapacity = MAX_BFS_QUEUE - queue.size
+            if (remainingCapacity <= 0) continue
+            val limit = min(min(node.childCount, MAX_BFS_CHILDREN_PER_NODE), remainingCapacity)
+            for (i in 0 until limit) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                queue.addLast(child)
+            }
+        }
+        return null
     }
 
     private fun findFocusedEditableNode(): AccessibilityNodeInfo? {
@@ -550,6 +678,14 @@ class DockAccessibilityService : AccessibilityService() {
         fun performBackspace(): Boolean = activeInstance?.executeBackspace() ?: false
         fun performEnter(): Boolean = activeInstance?.executeEnter() ?: false
         fun performUndo(): Boolean = activeInstance?.executeUndo() ?: false
+
+        fun triggerOfficialOpenLessVoice(): OfficialVoiceTriggerResult =
+            activeInstance?.executeTriggerOfficialOpenLessVoice()
+                ?: OfficialVoiceTriggerResult.AccessibilityNotRunning
+
+        fun cancelOfficialOpenLessVoice(): OfficialVoiceTriggerResult =
+            activeInstance?.executeCancelOfficialOpenLessVoice()
+                ?: OfficialVoiceTriggerResult.AccessibilityNotRunning
 
         fun cancelActivePolish() {
             activeInstance?.cancelInFlightPolish()

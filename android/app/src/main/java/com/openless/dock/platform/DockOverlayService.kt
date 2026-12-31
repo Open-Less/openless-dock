@@ -34,6 +34,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.openless.dock.R
+import com.openless.dock.bridge.CompanionLinkMode
 import com.openless.dock.bridge.OpenLessAndroidBridge
 import com.openless.dock.data.ConfigStore
 import com.openless.dock.data.DeepSeekPolishClient
@@ -44,6 +45,7 @@ import com.openless.dock.model.DockGeometry
 import com.openless.dock.model.DockStrings
 import com.openless.dock.model.HoldReleaseDecision
 import com.openless.dock.model.VoiceTouchPolicy
+import com.openless.dock.ui.DockGlyphs
 import com.openless.dock.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +80,7 @@ class DockOverlayService : Service() {
     private var inFlightPolishOpId: Long = 0L
     private var polishOwnedProcessingState: Boolean = false
     private var pendingDeferredHoldStop: Boolean = false
+    private var activeInteropHold: Boolean = false
 
     private var snapAnimator: ValueAnimator? = null
     private var pulseAnimator: ValueAnimator? = null
@@ -181,9 +184,11 @@ class DockOverlayService : Service() {
         // companion recording is never abandoned during overlay teardown.
         if (pendingDeferredHoldStop) {
             pendingDeferredHoldStop = false
-            OpenLessAndroidBridge.stopDictationForHold(this)
-        } else if (OpenLessAndroidBridge.hasActiveHold()) {
-            OpenLessAndroidBridge.cancelActiveSession(this)
+            activeInteropHold = false
+            stopVoiceHoldAcrossModes()
+        } else if (OpenLessAndroidBridge.hasActiveHold() || activeInteropHold) {
+            activeInteropHold = false
+            cancelVoiceAcrossModes()
         } else if (!OpenLessAndroidBridge.isVerifiedCompanionInstalled(this) &&
             OpenLessAndroidBridge.dictationState.value != DictationState.Idle
         ) {
@@ -452,8 +457,77 @@ class DockOverlayService : Service() {
 
     private fun scheduleStandaloneProcessingReset() {
         mainHandler.removeCallbacks(standaloneProcessingResetRunnable)
-        if (!OpenLessAndroidBridge.isOpenLessInstalled(this)) {
+        val linkMode = OpenLessAndroidBridge.detectLinkMode(this)
+        if (linkMode == CompanionLinkMode.Standalone) {
             mainHandler.postDelayed(standaloneProcessingResetRunnable, 1200L)
+        } else if (linkMode == CompanionLinkMode.OfficialInterop) {
+            mainHandler.postDelayed(standaloneProcessingResetRunnable, 5500L)
+        }
+    }
+
+    private fun startVoiceHoldAcrossModes(): Boolean {
+        return when (OpenLessAndroidBridge.detectLinkMode(this)) {
+            CompanionLinkMode.SignedBridge,
+            CompanionLinkMode.Standalone,
+            -> {
+                OpenLessAndroidBridge.startDictationForHold(this)
+                true
+            }
+            CompanionLinkMode.OfficialInterop -> {
+                when (DockAccessibilityService.triggerOfficialOpenLessVoice()) {
+                    OfficialVoiceTriggerResult.TriggeredOverlay,
+                    OfficialVoiceTriggerResult.TriggeredIme,
+                    -> {
+                        activeInteropHold = true
+                        OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Recording)
+                        true
+                    }
+                    OfficialVoiceTriggerResult.AccessibilityNotRunning -> {
+                        showShortToast(DockStrings.t("toast.a11yNeeded", currentConfig.language))
+                        false
+                    }
+                    OfficialVoiceTriggerResult.OpenLessUiNotActive -> {
+                        showShortToast(DockStrings.t("toast.openLessUiNeeded", currentConfig.language))
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopVoiceHoldAcrossModes() {
+        activeInteropHold = false
+        when (OpenLessAndroidBridge.detectLinkMode(this)) {
+            CompanionLinkMode.SignedBridge,
+            CompanionLinkMode.Standalone,
+            -> {
+                OpenLessAndroidBridge.stopDictationForHold(this)
+                scheduleStandaloneProcessingReset()
+            }
+            CompanionLinkMode.OfficialInterop -> {
+                val res = DockAccessibilityService.triggerOfficialOpenLessVoice()
+                if (res == OfficialVoiceTriggerResult.TriggeredOverlay ||
+                    res == OfficialVoiceTriggerResult.TriggeredIme
+                ) {
+                    OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Processing)
+                    scheduleStandaloneProcessingReset()
+                } else {
+                    OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+                }
+            }
+        }
+    }
+
+    private fun cancelVoiceAcrossModes() {
+        activeInteropHold = false
+        when (OpenLessAndroidBridge.detectLinkMode(this)) {
+            CompanionLinkMode.SignedBridge,
+            CompanionLinkMode.Standalone,
+            -> OpenLessAndroidBridge.cancelActiveSession(this)
+            CompanionLinkMode.OfficialInterop -> {
+                DockAccessibilityService.cancelOfficialOpenLessVoice()
+                OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
+            }
         }
     }
 
@@ -462,12 +536,41 @@ class DockOverlayService : Service() {
         when (kind) {
             DockButtonKind.Voice -> {
                 polishOwnedProcessingState = false
-                val installed = OpenLessAndroidBridge.toggleDictation(this)
-                if (OpenLessAndroidBridge.dictationState.value == DictationState.Processing) {
-                    scheduleStandaloneProcessingReset()
-                }
-                if (!installed) {
-                    Log.i(TAG, "VOICE_TAP standalone_state=${OpenLessAndroidBridge.dictationState.value}")
+                when (OpenLessAndroidBridge.detectLinkMode(this)) {
+                    CompanionLinkMode.SignedBridge,
+                    CompanionLinkMode.Standalone,
+                    -> {
+                        val installed = OpenLessAndroidBridge.toggleDictation(this)
+                        if (OpenLessAndroidBridge.dictationState.value == DictationState.Processing) {
+                            scheduleStandaloneProcessingReset()
+                        }
+                        if (!installed) {
+                            Log.i(TAG, "VOICE_TAP standalone_state=${OpenLessAndroidBridge.dictationState.value}")
+                        }
+                    }
+                    CompanionLinkMode.OfficialInterop -> {
+                        when (DockAccessibilityService.triggerOfficialOpenLessVoice()) {
+                            OfficialVoiceTriggerResult.TriggeredOverlay,
+                            OfficialVoiceTriggerResult.TriggeredIme,
+                            -> {
+                                val next = when (OpenLessAndroidBridge.dictationState.value) {
+                                    DictationState.Idle -> DictationState.Recording
+                                    DictationState.Recording -> DictationState.Processing
+                                    DictationState.Processing -> DictationState.Idle
+                                }
+                                OpenLessAndroidBridge.onOfficialInteropStateHint(this, next)
+                                if (next == DictationState.Processing) {
+                                    scheduleStandaloneProcessingReset()
+                                }
+                            }
+                            OfficialVoiceTriggerResult.AccessibilityNotRunning -> {
+                                showShortToast(DockStrings.t("toast.a11yNeeded", lang))
+                            }
+                            OfficialVoiceTriggerResult.OpenLessUiNotActive -> {
+                                showShortToast(DockStrings.t("toast.openLessUiNeeded", lang))
+                            }
+                        }
+                    }
                 }
             }
             DockButtonKind.Backspace -> {
@@ -497,7 +600,7 @@ class DockOverlayService : Service() {
                     }
                 } else if (currentDictation != DictationState.Idle) {
                     polishOwnedProcessingState = false
-                    OpenLessAndroidBridge.cancelActiveSession(this)
+                    cancelVoiceAcrossModes()
                 } else if (!DockAccessibilityService.isRunning.value) {
                     showShortToast(DockStrings.t("toast.a11yNeeded", lang))
                 } else {
@@ -569,9 +672,10 @@ class DockOverlayService : Service() {
             TAG,
             "DOCK_STATE reason=$reason visible=$vis collapsed=${currentConfig.collapsed} " +
                 "x=${lp?.x ?: -1} y=${lp?.y ?: -1} w=${lp?.width ?: 0} h=${lp?.height ?: 0} " +
+                "orientation=${currentConfig.orientation} size=${currentConfig.sizePreset} " +
                 "edge=${currentConfig.anchorEdge} display=${currentConfig.displayMode} " +
                 "voiceTrigger=${currentConfig.voiceTriggerMode} dictation=$currentDictation " +
-                "editableFocus=$currentHasEditableFocus",
+                "link=${OpenLessAndroidBridge.detectLinkMode(this)} editableFocus=$currentHasEditableFocus",
         )
     }
 
@@ -599,6 +703,11 @@ class DockOverlayService : Service() {
 
         private val slots = mutableListOf<ButtonSlot>()
         private var pressedKind: DockButtonKind? = null
+        private var hasDivider = false
+        private var divStartX = 0f
+        private var divStartY = 0f
+        private var divEndX = 0f
+        private var divEndY = 0f
 
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -625,6 +734,7 @@ class DockOverlayService : Service() {
             override fun run() {
                 if (dragging || downButton != DockButtonKind.Backspace) return
                 backspaceRepeated = true
+                invalidate()
                 DockAccessibilityService.performBackspace()
                 mainHandler.postDelayed(this, 70L)
             }
@@ -638,61 +748,127 @@ class DockOverlayService : Service() {
             invalidate()
         }
 
-        private fun activeButtons(): List<DockButtonKind> = buildList {
+        private fun actionButtons(): List<DockButtonKind> = buildList {
             if (cfg.showVoice) add(DockButtonKind.Voice)
             if (cfg.showBackspace) add(DockButtonKind.Backspace)
             if (cfg.showEnter) add(DockButtonKind.Enter)
             if (cfg.showUndo) add(DockButtonKind.Undo)
             if (cfg.showEdit) add(DockButtonKind.Edit)
-            add(DockButtonKind.Collapse)
-            if (cfg.showSettingsButton) add(DockButtonKind.Settings)
         }
 
         fun computeDesiredSizePx(): Pair<Int, Int> {
             if (cfg.collapsed) {
                 return dp(24) to dp(56)
             }
-            val pad = dp(6)
-            val gap = dp(4)
+            val actions = actionButtons()
+            val hasCollapse = actions.isNotEmpty()
+            val hasSettings = cfg.showSettingsButton || actions.isEmpty()
+            val margin = dp(1)
+            val pad = dp(5)
+            val gap = dp(5)
             val btn = dp(cfg.buttonDip())
-            val util = dp(24)
-            val buttons = activeButtons()
-            val horizontal = cfg.orientation == "horizontal"
+            val collapseLen = dp(22)
+            val handleLen = if (actions.isNotEmpty()) dp(22) else btn
+            val utilGap = if (hasCollapse && hasSettings) dp(2) else 0
+            val dividerSpace = if (actions.isNotEmpty() && (hasCollapse || hasSettings)) dp(8) else 0
+
             var major = pad * 2
-            buttons.forEachIndexed { idx, kind ->
-                val isUtil = kind == DockButtonKind.Collapse || kind == DockButtonKind.Settings
-                major += if (isUtil) util else btn
-                if (idx < buttons.lastIndex) major += gap
+            actions.forEachIndexed { idx, _ ->
+                major += btn
+                if (idx > 0) major += gap
+            }
+            if (hasCollapse || hasSettings) {
+                major += dividerSpace
+                if (hasCollapse) major += collapseLen
+                major += utilGap
+                if (hasSettings) major += handleLen
             }
             val minor = btn + pad * 2
-            return if (horizontal) major to minor else minor to major
+            val w = (if (cfg.orientation == "horizontal") major else minor) + margin * 2
+            val h = (if (cfg.orientation == "horizontal") minor else major) + margin * 2
+            return w to h
         }
 
         private fun rebuildSlots() {
             slots.clear()
+            hasDivider = false
             if (cfg.collapsed) return
-            val pad = dpf(6f)
-            val gap = dpf(4f)
-            val btn = dpf(cfg.buttonDip().toFloat())
-            val util = dpf(24f)
+
+            val actions = actionButtons()
+            val hasCollapse = actions.isNotEmpty()
+            val hasSettings = cfg.showSettingsButton || actions.isEmpty()
             val horizontal = cfg.orientation == "horizontal"
-            var cursor = pad
-            for (kind in activeButtons()) {
-                val isUtil = kind == DockButtonKind.Collapse || kind == DockButtonKind.Settings
-                val sizeMajor = if (isUtil) util else btn
+            val margin = dpf(1f)
+            val pad = dpf(5f)
+            val gap = dpf(5f)
+            val btn = dpf(cfg.buttonDip().toFloat())
+            val collapseLen = dpf(22f)
+            val handleLen = if (actions.isNotEmpty()) dpf(22f) else btn
+            val utilGap = if (hasCollapse && hasSettings) dpf(2f) else 0f
+            val dividerSpace = if (actions.isNotEmpty() && (hasCollapse || hasSettings)) dpf(8f) else 0f
+            val (desiredW, desiredH) = computeDesiredSizePx()
+
+            var cursor = margin + pad
+            actions.forEachIndexed { idx, kind ->
                 val rect = if (horizontal) {
-                    RectF(cursor, pad, cursor + sizeMajor, pad + btn)
+                    RectF(cursor, margin + pad, cursor + btn, margin + pad + btn)
                 } else {
-                    RectF(pad, cursor, pad + btn, cursor + sizeMajor)
+                    RectF(margin + pad, cursor, margin + pad + btn, cursor + btn)
                 }
                 slots.add(ButtonSlot(kind, rect))
-                cursor += sizeMajor + gap
+                cursor += btn
+                if (idx < actions.lastIndex) cursor += gap
+            }
+
+            if (hasCollapse || hasSettings) {
+                if (actions.isNotEmpty()) {
+                    val divPos = cursor + dividerSpace / 2f
+                    val inset = dpf(8f)
+                    hasDivider = true
+                    if (horizontal) {
+                        divStartX = divPos
+                        divStartY = margin + pad + inset
+                        divEndX = divPos
+                        divEndY = desiredH - margin - pad - inset
+                    } else {
+                        divStartX = margin + pad + inset
+                        divStartY = divPos
+                        divEndX = desiredW - margin - pad - inset
+                        divEndY = divPos
+                    }
+                    cursor += dividerSpace
+                }
+
+                if (hasCollapse) {
+                    val rect = if (horizontal) {
+                        RectF(cursor, margin + pad, cursor + collapseLen, margin + pad + btn)
+                    } else {
+                        RectF(margin + pad, cursor, margin + pad + btn, cursor + collapseLen)
+                    }
+                    slots.add(ButtonSlot(DockButtonKind.Collapse, rect))
+                    cursor += collapseLen + utilGap
+                }
+
+                if (hasSettings) {
+                    val rect = if (horizontal) {
+                        RectF(cursor, margin + pad, cursor + handleLen, margin + pad + btn)
+                    } else {
+                        RectF(margin + pad, cursor, margin + pad + btn, cursor + handleLen)
+                    }
+                    slots.add(ButtonSlot(DockButtonKind.Settings, rect))
+                }
             }
         }
 
         private fun hitTest(x: Float, y: Float): DockButtonKind? {
             if (cfg.collapsed) return null
-            return slots.firstOrNull { it.rect.contains(x, y) }?.kind
+            val slop = dpf(2f)
+            return slots.firstOrNull { slot ->
+                x >= slot.rect.left - slop &&
+                    x <= slot.rect.right + slop &&
+                    y >= slot.rect.top - slop &&
+                    y <= slot.rect.bottom + slop
+            }?.kind
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -704,15 +880,25 @@ class DockOverlayService : Service() {
                 return
             }
 
-            // Shadowless matte-graphite outer capsule with 1dp crisp hairline
-            val shellRect = RectF(dpf(0.5f), dpf(0.5f), width - dpf(0.5f), height - dpf(0.5f))
-            val outerRadius = dpf(18f)
+            // Concentric shadowless matte-graphite stadium pill matching Windows DockForm.cs
+            val margin = dpf(1f)
+            val pad = dpf(5f)
+            val btnSize = dpf(cfg.buttonDip().toFloat())
+            val outerRadius = btnSize * 0.5f + pad
+            val shellRect = RectF(margin, margin, width - margin, height - margin)
+
             bgPaint.color = Color.argb(242, 22, 24, 30) // #F216181E
             canvas.drawRoundRect(shellRect, outerRadius, outerRadius, bgPaint)
 
-            strokePaint.color = Color.argb(46, 255, 255, 255)
-            strokePaint.strokeWidth = dpf(1f)
+            strokePaint.color = Color.argb(54, 255, 255, 255)
+            strokePaint.strokeWidth = dpf(0.95f)
             canvas.drawRoundRect(shellRect, outerRadius, outerRadius, strokePaint)
+
+            if (hasDivider) {
+                strokePaint.color = Color.argb(34, 255, 255, 255)
+                strokePaint.strokeWidth = dpf(0.85f)
+                canvas.drawLine(divStartX, divStartY, divEndX, divEndY, strokePaint)
+            }
 
             for (slot in slots) {
                 drawButtonSlot(canvas, slot)
@@ -722,236 +908,165 @@ class DockOverlayService : Service() {
         private fun drawCollapsedEar(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
-            val r = dpf(14f)
+            val r = dpf(11f)
+            val inset = dpf(0.6f)
+            val bleed = dpf(1.6f)
             val onLeft = cfg.anchorEdge == "left"
+            val bodyRect = if (onLeft) {
+                RectF(-bleed, inset, w - inset, h - inset)
+            } else {
+                RectF(inset, inset, w + bleed, h - inset)
+            }
             val radii = if (onLeft) {
                 floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
             } else {
                 floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
             }
             val path = Path().apply {
-                addRoundRect(RectF(0f, 0f, w, h), radii, Path.Direction.CW)
+                addRoundRect(bodyRect, radii, Path.Direction.CW)
             }
-            bgPaint.color = Color.argb(240, 22, 24, 30)
+            bgPaint.color = if (pressedKind != null) {
+                Color.argb(245, 36, 42, 54)
+            } else {
+                Color.argb(238, 22, 24, 30)
+            }
             canvas.drawPath(path, bgPaint)
 
-            strokePaint.color = Color.argb(56, 255, 255, 255)
-            strokePaint.strokeWidth = dpf(1f)
+            strokePaint.color = Color.argb(62, 255, 255, 255)
+            strokePaint.strokeWidth = dpf(0.95f)
             canvas.drawPath(path, strokePaint)
 
-            // Status accent bar + tiny inward chevron
-            val accentColor = when (dictation) {
-                DictationState.Recording -> Color.rgb(225, 29, 72)
-                DictationState.Processing -> Color.rgb(217, 119, 6)
-                DictationState.Idle -> Color.rgb(29, 99, 237)
+            // Bezel-hugging status stripe + optically centered desktop Microphone glyph
+            val (accentColor, glyphColor) = when (dictation) {
+                DictationState.Recording -> {
+                    val wave = 0.5f + 0.5f * sin(phase * Math.PI * 2.0).toFloat()
+                    Color.argb((190 + 65 * wave).roundToInt().coerceIn(190, 255), 225, 29, 72) to
+                        Color.rgb(254, 205, 211)
+                }
+                DictationState.Processing -> Color.rgb(245, 158, 11) to Color.rgb(254, 243, 199)
+                DictationState.Idle -> Color.rgb(29, 99, 237) to Color.rgb(242, 246, 252)
             }
+
             fillIconPaint.color = accentColor
-            val barW = dpf(3.2f)
-            val barH = dpf(20f)
-            val barX = if (onLeft) dpf(5f) else w - dpf(5f) - barW
+            val barW = dpf(2.6f)
+            val barH = dpf(18f)
+            val barX = if (onLeft) dpf(2.2f) else w - barW - dpf(2.2f)
             val barY = (h - barH) / 2f
             canvas.drawRoundRect(RectF(barX, barY, barX + barW, barY + barH), barW / 2f, barW / 2f, fillIconPaint)
 
-            iconPaint.color = Color.argb(215, 237, 242, 250)
-            iconPaint.strokeWidth = dpf(1.6f)
-            val cx = if (onLeft) w * 0.66f else w * 0.34f
-            val cy = h / 2f
-            val dx = dpf(2.8f)
-            val dy = dpf(4.2f)
-            val chev = Path().apply {
-                if (onLeft) {
-                    moveTo(cx - dx / 2f, cy - dy)
-                    lineTo(cx + dx / 2f, cy)
-                    lineTo(cx - dx / 2f, cy + dy)
-                } else {
-                    moveTo(cx + dx / 2f, cy - dy)
-                    lineTo(cx - dx / 2f, cy)
-                    lineTo(cx + dx / 2f, cy + dy)
-                }
+            val gSz = dpf(12.5f)
+            val gx = if (onLeft) {
+                barX + barW + (w - barX - barW - gSz) / 2f - dpf(0.8f)
+            } else {
+                (w - barW - dpf(3.5f) - gSz) / 2f + dpf(1.2f)
             }
-            canvas.drawPath(chev, iconPaint)
+            val gy = (h - gSz) / 2f
+            DockGlyphs.drawOnCanvas(
+                canvas = canvas,
+                kind = DockButtonKind.Voice,
+                box = RectF(gx, gy, gx + gSz, gy + gSz),
+                color = glyphColor,
+                strokeWidth = dpf(1.35f),
+                dictationState = dictation,
+                pulsePhase = phase,
+                strokePaint = iconPaint,
+                fillPaint = fillIconPaint,
+            )
         }
 
         private fun drawButtonSlot(canvas: Canvas, slot: ButtonSlot) {
-            val r = slot.rect
-            val isPressed = pressedKind == slot.kind
-            val isUtil = slot.kind == DockButtonKind.Collapse || slot.kind == DockButtonKind.Settings
-            val corner = dpf(12f)
+            val isPressed = pressedKind == slot.kind && !dragging
+            val r = RectF(slot.rect)
 
-            when (slot.kind) {
-                DockButtonKind.Voice -> {
-                    val baseColor = when (dictation) {
-                        DictationState.Recording -> if (isPressed) Color.rgb(190, 18, 60) else Color.rgb(225, 29, 72)
-                        DictationState.Processing -> Color.rgb(217, 119, 6)
-                        DictationState.Idle -> if (isPressed) Color.rgb(21, 81, 204) else Color.rgb(29, 99, 237)
-                    }
-                    bgPaint.color = baseColor
-                    canvas.drawRoundRect(r, corner, corner, bgPaint)
-
-                    if (dictation == DictationState.Recording) {
-                        val ringAlpha = (90 + 110 * (0.5f + 0.5f * sin(phase * Math.PI * 2.0).toFloat())).roundToInt()
-                        strokePaint.color = Color.argb(ringAlpha.coerceIn(40, 220), 255, 255, 255)
-                        strokePaint.strokeWidth = dpf(1.6f)
-                        val inset = dpf(2.2f)
-                        canvas.drawRoundRect(
-                            RectF(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset),
-                            corner - dpf(1.5f),
-                            corner - dpf(1.5f),
-                            strokePaint,
-                        )
-                    }
+            if (slot.kind == DockButtonKind.Collapse) {
+                if (isPressed) {
+                    val hl = RectF(r).apply { inset(dpf(2f), dpf(1f)) }
+                    bgPaint.color = Color.argb(34, 255, 255, 255)
+                    val rad = min(hl.width(), hl.height()) / 2f
+                    canvas.drawRoundRect(hl, rad, rad, bgPaint)
                 }
-                else -> {
-                    val fill = when {
-                        isPressed -> Color.argb(54, 255, 255, 255)
-                        isUtil -> Color.TRANSPARENT
-                        else -> Color.argb(20, 255, 255, 255)
-                    }
-                    if (fill != Color.TRANSPARENT) {
-                        bgPaint.color = fill
-                        canvas.drawRoundRect(r, corner, corner, bgPaint)
-                    }
-                }
+                val cSz = dpf(13f)
+                val cBox = RectF(r.centerX() - cSz / 2f, r.centerY() - cSz / 2f, r.centerX() + cSz / 2f, r.centerY() + cSz / 2f)
+                val chevronColor = if (isPressed) Color.rgb(248, 250, 252) else Color.rgb(164, 174, 190)
+                DockGlyphs.drawChevronOnCanvas(
+                    canvas = canvas,
+                    box = cBox,
+                    color = chevronColor,
+                    strokeWidth = dpf(1.55f),
+                    pointRight = cfg.anchorEdge != "left",
+                    strokePaint = iconPaint,
+                )
+                return
             }
 
-            drawGlyph(canvas, slot.kind, r)
-        }
-
-        private fun drawGlyph(canvas: Canvas, kind: DockButtonKind, r: RectF) {
-            val cx = r.centerX()
-            val cy = r.centerY()
-            val unit = min(r.width(), r.height())
-            iconPaint.strokeWidth = dpf(1.75f)
-            iconPaint.color = Color.rgb(237, 242, 250)
-
-            when (kind) {
-                DockButtonKind.Voice -> {
-                    if (dictation == DictationState.Processing) {
-                        val arcR = unit * 0.24f
-                        iconPaint.color = Color.WHITE
-                        canvas.drawArc(
-                            RectF(cx - arcR, cy - arcR, cx + arcR, cy + arcR),
-                            phase * 360f,
-                            250f,
-                            false,
-                            iconPaint,
-                        )
+            if (slot.kind == DockButtonKind.Settings && actionButtons().isNotEmpty()) {
+                if (isPressed) {
+                    val hl = RectF(r).apply { inset(dpf(2f), dpf(1f)) }
+                    bgPaint.color = Color.argb(32, 255, 255, 255)
+                    val rad = min(hl.width(), hl.height()) / 2f
+                    canvas.drawRoundRect(hl, rad, rad, bgPaint)
+                }
+                fillIconPaint.color = if (isPressed) Color.rgb(245, 248, 252) else Color.rgb(148, 158, 174)
+                val cx = r.centerX()
+                val cy = r.centerY()
+                val dotR = dpf(1.35f)
+                val step = dpf(5.4f)
+                val verticalDock = cfg.orientation != "horizontal"
+                for (i in -1..1) {
+                    if (verticalDock) {
+                        canvas.drawCircle(cx + i * step, cy, dotR, fillIconPaint)
                     } else {
-                        iconPaint.color = Color.WHITE
-                        val micW = unit * 0.17f
-                        val micH = unit * 0.30f
-                        val micTop = cy - unit * 0.24f
-                        canvas.drawRoundRect(
-                            RectF(cx - micW / 2f, micTop, cx + micW / 2f, micTop + micH),
-                            micW / 2f,
-                            micW / 2f,
-                            iconPaint,
-                        )
-                        val cradleR = unit * 0.18f
-                        canvas.drawArc(
-                            RectF(cx - cradleR, cy - unit * 0.08f, cx + cradleR, cy + unit * 0.20f),
-                            15f,
-                            150f,
-                            false,
-                            iconPaint,
-                        )
-                        canvas.drawLine(cx, cy + unit * 0.20f, cx, cy + unit * 0.29f, iconPaint)
-                        canvas.drawLine(cx - unit * 0.10f, cy + unit * 0.29f, cx + unit * 0.10f, cy + unit * 0.29f, iconPaint)
+                        canvas.drawCircle(cx, cy + i * step, dotR, fillIconPaint)
                     }
                 }
+                return
+            }
 
-                DockButtonKind.Backspace -> {
-                    val w = unit * 0.44f
-                    val h = unit * 0.29f
-                    val tip = unit * 0.12f
-                    val path = Path().apply {
-                        moveTo(cx - w / 2f, cy)
-                        lineTo(cx - w / 2f + tip, cy - h / 2f)
-                        lineTo(cx + w / 2f, cy - h / 2f)
-                        lineTo(cx + w / 2f, cy + h / 2f)
-                        lineTo(cx - w / 2f + tip, cy + h / 2f)
-                        close()
-                    }
-                    canvas.drawPath(path, iconPaint)
-                    val xOff = unit * 0.055f
-                    val xCx = cx + tip * 0.25f
-                    canvas.drawLine(xCx - xOff, cy - xOff, xCx + xOff, cy + xOff, iconPaint)
-                    canvas.drawLine(xCx + xOff, cy - xOff, xCx - xOff, cy + xOff, iconPaint)
+            if (isPressed) {
+                r.inset(dpf(1.2f), dpf(1.2f))
+            }
+
+            // Circular action buttons matching Windows DockForm.cs (single cobalt accent + calm graphite)
+            var iconColor = Color.rgb(248, 250, 252)
+            val fill = when {
+                slot.kind == DockButtonKind.Voice -> when (dictation) {
+                    DictationState.Recording -> if (isPressed) Color.rgb(190, 18, 60) else Color.rgb(225, 29, 72)
+                    DictationState.Processing -> if (isPressed) Color.rgb(180, 83, 9) else Color.rgb(217, 119, 6)
+                    DictationState.Idle -> if (isPressed) Color.rgb(23, 82, 204) else Color.rgb(29, 99, 237)
                 }
-
-                DockButtonKind.Enter -> {
-                    val half = unit * 0.19f
-                    val p = Path().apply {
-                        moveTo(cx + half, cy - half * 0.72f)
-                        lineTo(cx + half, cy + half * 0.28f)
-                        lineTo(cx - half, cy + half * 0.28f)
-                    }
-                    canvas.drawPath(p, iconPaint)
-                    val ah = unit * 0.09f
-                    canvas.drawLine(cx - half, cy + half * 0.28f, cx - half + ah, cy + half * 0.28f - ah, iconPaint)
-                    canvas.drawLine(cx - half, cy + half * 0.28f, cx - half + ah, cy + half * 0.28f + ah, iconPaint)
-                }
-
-                DockButtonKind.Undo -> {
-                    val rad = unit * 0.17f
-                    canvas.drawArc(
-                        RectF(cx - rad, cy - rad * 0.65f, cx + rad, cy + rad * 1.15f),
-                        -145f,
-                        235f,
-                        false,
-                        iconPaint,
-                    )
-                    val ax = cx - rad * 0.78f
-                    val ay = cy - rad * 0.35f
-                    val ah = unit * 0.09f
-                    canvas.drawLine(ax, ay, ax + ah * 1.1f, ay - ah * 0.45f, iconPaint)
-                    canvas.drawLine(ax, ay, ax + ah * 0.25f, ay + ah * 1.05f, iconPaint)
-                }
-
-                DockButtonKind.Edit -> {
-                    // Clean 4-point sparkle glyph for Voice Polish
-                    val big = unit * 0.20f
-                    val mid = unit * 0.055f
-                    val spark = Path().apply {
-                        moveTo(cx, cy - big)
-                        quadTo(cx + mid * 0.5f, cy - mid * 0.5f, cx + big, cy)
-                        quadTo(cx + mid * 0.5f, cy + mid * 0.5f, cx, cy + big)
-                        quadTo(cx - mid * 0.5f, cy + mid * 0.5f, cx - big, cy)
-                        quadTo(cx - mid * 0.5f, cy - mid * 0.5f, cx, cy - big)
-                        close()
-                    }
-                    canvas.drawPath(spark, iconPaint)
-                }
-
-                DockButtonKind.Collapse -> {
-                    iconPaint.color = Color.rgb(148, 163, 184)
-                    iconPaint.strokeWidth = dpf(1.6f)
-                    val dx = dpf(3.2f)
-                    val dy = dpf(4.4f)
-                    val pointLeft = cfg.anchorEdge == "left"
-                    val p = Path().apply {
-                        if (pointLeft) {
-                            moveTo(cx + dx / 2f, cy - dy)
-                            lineTo(cx - dx / 2f, cy)
-                            lineTo(cx + dx / 2f, cy + dy)
-                        } else {
-                            moveTo(cx - dx / 2f, cy - dy)
-                            lineTo(cx + dx / 2f, cy)
-                            lineTo(cx - dx / 2f, cy + dy)
-                        }
-                    }
-                    canvas.drawPath(p, iconPaint)
-                }
-
-                DockButtonKind.Settings -> {
-                    fillIconPaint.color = Color.rgb(148, 163, 184)
-                    val dotR = dpf(1.75f)
-                    val step = dpf(5.4f)
-                    canvas.drawCircle(cx - step, cy, dotR, fillIconPaint)
-                    canvas.drawCircle(cx, cy, dotR, fillIconPaint)
-                    canvas.drawCircle(cx + step, cy, dotR, fillIconPaint)
+                slot.kind == DockButtonKind.Backspace && backspaceRepeated -> Color.rgb(29, 99, 237)
+                else -> {
+                    iconColor = if (isPressed) Color.WHITE else Color.rgb(226, 232, 240)
+                    if (isPressed) Color.rgb(56, 63, 78) else Color.rgb(35, 39, 48)
                 }
             }
+
+            bgPaint.color = fill
+            canvas.drawOval(r, bgPaint)
+
+            if (slot.kind == DockButtonKind.Voice && dictation == DictationState.Recording) {
+                val wave = 0.5f + 0.5f * sin(phase * Math.PI * 2.0).toFloat()
+                val ringA = (110 + 120 * wave).roundToInt().coerceIn(80, 240)
+                strokePaint.color = Color.argb(ringA, 253, 164, 175)
+                strokePaint.strokeWidth = dpf(1.7f)
+                val ringRect = RectF(r).apply { inset(dpf(1.1f), dpf(1.1f)) }
+                canvas.drawOval(ringRect, strokePaint)
+            }
+
+            val gSize = r.width() * 0.48f
+            val gBox = RectF(r.centerX() - gSize / 2f, r.centerY() - gSize / 2f, r.centerX() + gSize / 2f, r.centerY() + gSize / 2f)
+            DockGlyphs.drawOnCanvas(
+                canvas = canvas,
+                kind = slot.kind,
+                box = gBox,
+                color = iconColor,
+                strokeWidth = dpf(1.65f),
+                dictationState = dictation,
+                pulsePhase = phase,
+                strokePaint = iconPaint,
+                fillPaint = fillIconPaint,
+                pointRight = cfg.anchorEdge != "left",
+            )
         }
 
         @SuppressLint("ClickableViewAccessibility")
@@ -982,18 +1097,16 @@ class DockOverlayService : Service() {
                         deferredStopRunnable?.let { mainHandler.removeCallbacks(it) }
                         deferredStopRunnable = null
                         pendingDeferredHoldStop = false
-                        OpenLessAndroidBridge.stopDictationForHold(context)
-                        scheduleStandaloneProcessingReset()
+                        stopVoiceHoldAcrossModes()
                     }
 
                     val btn = downButton
                     if (!cfg.collapsed && btn != null) {
                         if (VoiceTouchPolicy.shouldStartVoiceOnDown(btn, cfg.voiceTriggerMode, dictation)) {
-                            holdVoiceActive = true
                             polishOwnedProcessingState = false
                             pendingDeferredHoldStop = false
-                            OpenLessAndroidBridge.startDictationForHold(context)
-                            Log.i(TAG, "VOICE_HOLD_DOWN started=true")
+                            holdVoiceActive = startVoiceHoldAcrossModes()
+                            Log.i(TAG, "VOICE_HOLD_DOWN started=$holdVoiceActive")
                         } else if (btn == DockButtonKind.Backspace) {
                             mainHandler.postDelayed(backspaceRepeatRunnable, 420L)
                         }
@@ -1039,11 +1152,11 @@ class DockOverlayService : Service() {
                     if (holdVoiceActive) {
                         val heldMs = SystemClock.uptimeMillis() - downTimeMs
                         if (cancelled) {
-                            OpenLessAndroidBridge.cancelActiveSession(context)
+                            cancelVoiceAcrossModes()
                         } else {
                             when (VoiceTouchPolicy.classifyHoldRelease(heldMs)) {
                                 HoldReleaseDecision.CancelStrayTap -> {
-                                    OpenLessAndroidBridge.cancelActiveSession(context)
+                                    cancelVoiceAcrossModes()
                                     Log.i(TAG, "VOICE_HOLD_UP heldMs=$heldMs action=cancel_stray")
                                 }
                                 HoldReleaseDecision.DeferredStop -> {
@@ -1051,16 +1164,14 @@ class DockOverlayService : Service() {
                                     pendingDeferredHoldStop = true
                                     val r = Runnable {
                                         pendingDeferredHoldStop = false
-                                        OpenLessAndroidBridge.stopDictationForHold(context)
-                                        scheduleStandaloneProcessingReset()
+                                        stopVoiceHoldAcrossModes()
                                     }
                                     deferredStopRunnable = r
                                     mainHandler.postDelayed(r, delay)
                                     Log.i(TAG, "VOICE_HOLD_UP heldMs=$heldMs action=deferred_stop delay=$delay")
                                 }
                                 HoldReleaseDecision.ImmediateStop -> {
-                                    OpenLessAndroidBridge.stopDictationForHold(context)
-                                    scheduleStandaloneProcessingReset()
+                                    stopVoiceHoldAcrossModes()
                                     Log.i(TAG, "VOICE_HOLD_UP heldMs=$heldMs action=immediate_stop")
                                 }
                             }

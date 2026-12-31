@@ -5,12 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import com.openless.dock.bridge.CompanionLinkMode
 import com.openless.dock.bridge.OpenLessAndroidBridge
 
 data class PermissionSnapshot(
     val canDrawOverlays: Boolean,
     val accessibilityEnabled: Boolean,
     val openLessInstalled: Boolean,
+    val linkMode: CompanionLinkMode = if (openLessInstalled) CompanionLinkMode.SignedBridge else CompanionLinkMode.Standalone,
 )
 
 /**
@@ -20,11 +22,12 @@ object PermissionMonitor {
     fun check(context: Context): PermissionSnapshot {
         val overlayOk = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
         val a11yOk = DockAccessibilityService.isRunning.value || isAccessibilityEnabledInSettings(context)
-        val olInstalled = OpenLessAndroidBridge.isOpenLessInstalled(context)
+        val linkMode = OpenLessAndroidBridge.detectLinkMode(context)
         return PermissionSnapshot(
             canDrawOverlays = overlayOk,
             accessibilityEnabled = a11yOk,
-            openLessInstalled = olInstalled,
+            openLessInstalled = linkMode != CompanionLinkMode.Standalone,
+            linkMode = linkMode,
         )
     }
 

@@ -3,10 +3,13 @@ package com.openless.dock
 import android.os.Process
 import com.openless.dock.bridge.BridgeSenderAuth
 import com.openless.dock.bridge.DictationSessionTracker
+import com.openless.dock.bridge.OfficialInteropStateParser
 import com.openless.dock.bridge.OpenLessAndroidBridge
 import com.openless.dock.data.ConfigStore
 import com.openless.dock.data.DeepSeekPolishClient
 import com.openless.dock.model.DictationState
+import com.openless.dock.model.DockConfig
+import com.openless.dock.model.DockGeometry
 import com.openless.dock.model.PolishApplyGuard
 import com.openless.dock.model.RuntimePolishPolicy
 import com.openless.dock.platform.PendingLogicalCursor
@@ -278,5 +281,57 @@ class SecurityAndConcurrencyRegressionTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun officialInteropParserRecognizesOpenLessImeAndNotificationStates() {
+        assertEquals(DictationState.Idle, OfficialInteropStateParser.parseImeVoiceContentDescription("Start dictation"))
+        assertEquals(DictationState.Idle, OfficialInteropStateParser.parseImeVoiceContentDescription("开始听写"))
+        assertEquals(DictationState.Recording, OfficialInteropStateParser.parseImeVoiceContentDescription("Finish dictation"))
+        assertEquals(DictationState.Recording, OfficialInteropStateParser.parseImeVoiceContentDescription("结束听写"))
+        assertEquals(DictationState.Processing, OfficialInteropStateParser.parseImeVoiceContentDescription("Processing dictation"))
+        assertEquals(DictationState.Processing, OfficialInteropStateParser.parseImeVoiceContentDescription("正在处理听写"))
+        assertNull(OfficialInteropStateParser.parseImeVoiceContentDescription("Unrelated button"))
+
+        assertTrue(OfficialInteropStateParser.isImeCancelButtonDescription("Cancel dictation"))
+        assertTrue(OfficialInteropStateParser.isImeCancelButtonDescription("取消听写"))
+        assertFalse(OfficialInteropStateParser.isImeCancelButtonDescription("Start dictation"))
+
+        assertEquals(DictationState.Recording, OfficialInteropStateParser.parseNotificationOrToastText("OpenLess 录音中"))
+        assertEquals(DictationState.Processing, OfficialInteropStateParser.parseNotificationOrToastText("正在转写"))
+        assertEquals(DictationState.Idle, OfficialInteropStateParser.parseNotificationOrToastText("请先授予麦克风权限"))
+        assertEquals(DictationState.Idle, OfficialInteropStateParser.parseNotificationOrToastText("语音转写失败"))
+        assertEquals(DictationState.Idle, OfficialInteropStateParser.parseNotificationOrToastText("Volcengine credentials is not configured"))
+        assertNull(OfficialInteropStateParser.parseNotificationOrToastText("Hello world"))
+    }
+
+    @Test
+    fun horizontalDockAndNarrowScreenClampStayWithinScreenBounds() {
+        val wideHorizontal = DockConfig(orientation = "horizontal", sizePreset = "large", edgeSnap = true, anchorEdge = "left")
+        val (xNarrow, yNarrow) = DockGeometry.computeAnchoredPosition(
+            config = wideHorizontal,
+            dockWidth = 960,
+            dockHeight = 152,
+            screenWidth = 970,
+            screenHeight = 2000,
+            topInset = 80,
+            bottomInset = 120,
+            edgeMarginPx = 24,
+        )
+        // Left edge margin must clamp to maxX (10) instead of pushing dock off-screen
+        assertEquals(10, xNarrow)
+        assertTrue(yNarrow in 80..(2000 - 120 - 152))
+
+        val (xRight, _) = DockGeometry.computeAnchoredPosition(
+            config = wideHorizontal.copy(anchorEdge = "right"),
+            dockWidth = 850,
+            dockHeight = 152,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            topInset = 80,
+            bottomInset = 120,
+            edgeMarginPx = 21,
+        )
+        assertEquals(1080 - 850 - 21, xRight)
     }
 }

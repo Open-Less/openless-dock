@@ -90,7 +90,11 @@ object DockGeometry {
 
         val x = when {
             config.collapsed -> if (config.anchorEdge == "left") 0 else max(0, screenWidth - dockWidth)
-            config.edgeSnap -> if (config.anchorEdge == "left") edgeMarginPx else max(0, screenWidth - dockWidth - edgeMarginPx)
+            config.edgeSnap -> {
+                val maxX = max(0, screenWidth - dockWidth)
+                val targetX = if (config.anchorEdge == "left") edgeMarginPx else screenWidth - dockWidth - edgeMarginPx
+                targetX.coerceIn(0, maxX)
+            }
             else -> {
                 val availX = max(0, screenWidth - dockWidth)
                 (availX * config.freeXRatio.coerceIn(0.0, 1.0)).roundToInt().coerceIn(0, availX)

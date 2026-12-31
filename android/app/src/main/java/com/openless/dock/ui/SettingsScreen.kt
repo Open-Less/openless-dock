@@ -52,8 +52,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openless.dock.bridge.CompanionLinkMode
 import com.openless.dock.data.DeepSeekPolishClient
 import com.openless.dock.model.DictationState
+import com.openless.dock.model.DockButtonKind
 import com.openless.dock.model.DockConfig
 import com.openless.dock.model.DockStrings
 import com.openless.dock.platform.PermissionSnapshot
@@ -102,19 +104,28 @@ fun DockSettingsRoot(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    !config.enabled || !permissions.canDrawOverlays -> DockTokens.InkMuted
-                                    dictationState == DictationState.Recording -> DockTokens.Danger
-                                    dictationState == DictationState.Processing -> DockTokens.Warning
-                                    else -> DockTokens.Accent
-                                },
-                            ),
-                    )
+                    val headerOrbColor = when {
+                        !config.enabled || !permissions.canDrawOverlays -> DockTokens.InkMuted
+                        dictationState == DictationState.Recording -> DockTokens.Danger
+                        dictationState == DictationState.Processing -> DockTokens.Warning
+                        else -> DockTokens.Accent
+                    }
+                    Surface(
+                        color = DockTokens.Canvas,
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, DockTokens.Border),
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxSize().padding(3.dp),
+                        ) {
+                            OpenLessDockBrandMark(
+                                orbColor = headerOrbColor,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
                     Spacer(Modifier.width(10.dp))
                     Text(
                         text = tr("app.headerTitle"),
@@ -230,10 +241,14 @@ private fun SettingsTabContent(
             )
             CardDivider()
             PermissionStatusRow(
-                ok = permissions.openLessInstalled,
+                ok = permissions.linkMode != CompanionLinkMode.Standalone,
                 neutralWhenMissing = true,
-                label = if (permissions.openLessInstalled) tr("status.olInstalled") else tr("status.olMissing"),
-                actionLabel = if (permissions.openLessInstalled) tr("act.openOpenLess") else null,
+                label = when (permissions.linkMode) {
+                    CompanionLinkMode.SignedBridge -> tr("status.olInstalled")
+                    CompanionLinkMode.OfficialInterop -> tr("status.olOfficialInterop")
+                    CompanionLinkMode.Standalone -> tr("status.olMissing")
+                },
+                actionLabel = if (permissions.linkMode != CompanionLinkMode.Standalone) tr("act.openOpenLess") else null,
                 onAction = onOpenOpenLess,
             )
         }
@@ -254,6 +269,7 @@ private fun SettingsTabContent(
                 title = tr("btn.voice.title"),
                 subtitle = if (config.voiceTriggerMode == "hold") tr("btn.voice.subHold") else tr("btn.voice.subToggle"),
                 checked = config.showVoice,
+                iconKind = DockButtonKind.Voice,
                 onCheckedChange = { v -> onUpdateConfig { it.copy(showVoice = v) } },
             )
             CardDivider()
@@ -261,6 +277,7 @@ private fun SettingsTabContent(
                 title = tr("btn.backspace.title"),
                 subtitle = tr("btn.backspace.sub"),
                 checked = config.showBackspace,
+                iconKind = DockButtonKind.Backspace,
                 onCheckedChange = { v -> onUpdateConfig { it.copy(showBackspace = v) } },
             )
             CardDivider()
@@ -268,6 +285,7 @@ private fun SettingsTabContent(
                 title = tr("btn.enter.title"),
                 subtitle = tr("btn.enter.sub"),
                 checked = config.showEnter,
+                iconKind = DockButtonKind.Enter,
                 onCheckedChange = { v -> onUpdateConfig { it.copy(showEnter = v) } },
             )
             CardDivider()
@@ -275,6 +293,7 @@ private fun SettingsTabContent(
                 title = tr("btn.undo.title"),
                 subtitle = tr("btn.undo.sub"),
                 checked = config.showUndo,
+                iconKind = DockButtonKind.Undo,
                 onCheckedChange = { v -> onUpdateConfig { it.copy(showUndo = v) } },
             )
             CardDivider()
@@ -282,6 +301,7 @@ private fun SettingsTabContent(
                 title = tr("btn.edit.title"),
                 subtitle = tr("btn.edit.sub"),
                 checked = config.showEdit,
+                iconKind = DockButtonKind.Edit,
                 onCheckedChange = { v -> onUpdateConfig { it.copy(showEdit = v) } },
             )
             CardDivider()
@@ -289,6 +309,7 @@ private fun SettingsTabContent(
                 title = tr("btn.handle.title"),
                 subtitle = tr("btn.handle.sub"),
                 checked = config.showSettingsButton,
+                iconKind = DockButtonKind.Settings,
                 onCheckedChange = { v -> onUpdateConfig { it.copy(showSettingsButton = v) } },
             )
         }
@@ -516,7 +537,8 @@ private fun SandboxTabContent(
             )
             CardDivider()
             val polishLabel = when {
-                permissions.openLessInstalled -> tr("sandbox.polishOpenLess")
+                permissions.linkMode == CompanionLinkMode.SignedBridge -> tr("sandbox.polishOpenLess")
+                permissions.linkMode == CompanionLinkMode.OfficialInterop -> tr("sandbox.polishOfficial")
                 DeepSeekPolishClient.hasRuntimeApiKey() -> tr("sandbox.polishReady")
                 else -> tr("toast.polishNoKey")
             }
@@ -624,6 +646,7 @@ private fun ToggleRow(
     title: String,
     subtitle: String?,
     checked: Boolean,
+    iconKind: DockButtonKind? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -633,6 +656,30 @@ private fun ToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
+        if (iconKind != null) {
+            val isActiveVoice = iconKind == DockButtonKind.Voice && checked
+            val badgeBg = if (isActiveVoice) DockTokens.AccentSoft else DockTokens.SurfaceSubtle
+            val glyphTint = when {
+                isActiveVoice -> DockTokens.Accent
+                checked -> DockTokens.InkPrimary
+                else -> DockTokens.InkMuted
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(badgeBg),
+            ) {
+                DockGlyphIcon(
+                    kind = iconKind,
+                    tint = glyphTint,
+                    strokeDp = 1.55.dp,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+        }
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
                 text = title,
