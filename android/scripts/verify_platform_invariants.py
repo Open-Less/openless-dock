@@ -125,6 +125,9 @@ def check_bridge_security() -> None:
     assert "sendOrderedBroadcast(" in bridge_src and "resultCode == Activity.RESULT_OK" in bridge_src and "rollbackUnacknowledgedStart(" in bridge_src, (
         "SignedBridge commands must require ordered-broadcast Activity.RESULT_OK delivery ACK with rollback/recovery on drop"
     )
+    assert "setShareIdentityEnabled(true)" in bridge_src, (
+        "API 34+ SignedBridge broadcasts must opt into BroadcastOptions.setShareIdentityEnabled(true) so sentFromUid/sentFromPackage are kernel-populated"
+    )
     android_readme = read(ROOT / "README.md")
     assert "optional `sessionId`" not in android_readme and "monotonic `sessionId > 0`" in android_readme, (
         "android/README.md must document sessionId > 0 as required for SignedBridge OPENLESS_STATE_CHANGED"

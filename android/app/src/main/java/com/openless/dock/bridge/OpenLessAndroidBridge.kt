@@ -1,6 +1,7 @@
 package com.openless.dock.bridge
 
 import android.app.Activity
+import android.app.BroadcastOptions
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -1067,7 +1068,11 @@ object OpenLessAndroidBridge {
                     }
                     cancelRecoveryTimerLocked()
                 } else if (recoveryTracker.hasPending()) {
-                    appCtxToFlush = recoveryAppContext
+                    val alreadyInFlight = inFlightAckAction == recoveryTracker.pendingAction &&
+                        inFlightAckSessionId == recoveryTracker.targetSessionId
+                    if (!alreadyInFlight) {
+                        appCtxToFlush = recoveryAppContext
+                    }
                 }
             }
         }
@@ -1131,15 +1136,29 @@ object OpenLessAndroidBridge {
                     }
                 }
             }
-            context.sendOrderedBroadcast(
-                intent,
-                PERMISSION_DOCK_BRIDGE,
-                resultReceiver,
-                recoveryHandler,
-                Activity.RESULT_CANCELED,
-                null,
-                null,
-            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val options = BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
+                context.sendOrderedBroadcast(
+                    intent,
+                    PERMISSION_DOCK_BRIDGE,
+                    options,
+                    resultReceiver,
+                    recoveryHandler,
+                    Activity.RESULT_CANCELED,
+                    null,
+                    null,
+                )
+            } else {
+                context.sendOrderedBroadcast(
+                    intent,
+                    PERMISSION_DOCK_BRIDGE,
+                    resultReceiver,
+                    recoveryHandler,
+                    Activity.RESULT_CANCELED,
+                    null,
+                    null,
+                )
+            }
             true
         }.getOrElse {
             if (trackedAction != PendingCompanionAction.NONE) {

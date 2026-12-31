@@ -111,14 +111,31 @@ class DockCommandReceiver : BroadcastReceiver() {
             if (!BuildConfig.DEBUG) return
             val myUid = Process.myUid()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                // On API 34+, kernel-reported senderUid is mandatory — never accept unknown (-1) UID.
-                if (senderUid < 0 || !BridgeSenderAuth.isAuthorizedCommandSender(
-                        isDebugBuild = BuildConfig.DEBUG,
-                        sentFromUid = senderUid,
-                        myUid = myUid,
-                    )
-                ) {
-                    return
+                if (viaDumpPermission) {
+                    // `adb shell am broadcast` on API 34+ does not set shareIdentityEnabled=true
+                    // (sentFromUid == -1), while AMS already enforced OS-owned android.permission.DUMP.
+                    if (senderUid >= 0) {
+                        if (!BridgeSenderAuth.isAuthorizedCommandSender(
+                                isDebugBuild = BuildConfig.DEBUG,
+                                sentFromUid = senderUid,
+                                myUid = myUid,
+                            )
+                        ) {
+                            return
+                        }
+                    } else if (!isSystemDumpPermissionOwned(context)) {
+                        return
+                    }
+                } else {
+                    // On API 34+, DockCommandReceiver strictly requires kernel-reported senderUid.
+                    if (senderUid < 0 || !BridgeSenderAuth.isAuthorizedCommandSender(
+                            isDebugBuild = BuildConfig.DEBUG,
+                            sentFromUid = senderUid,
+                            myUid = myUid,
+                        )
+                    ) {
+                        return
+                    }
                 }
             } else {
                 // Pre-API 34 lacks getSentFromUid: verify the gating permission is genuinely owned
