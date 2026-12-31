@@ -1,0 +1,17 @@
+--- a/android/app/src/main/java/com/openless/dock/platform/DockOverlayService.kt
++++ b/android/app/src/main/java/com/openless/dock/platform/DockOverlayService.kt
+@@ -1102,12 +1102,8 @@
+ 
+                     // Flush any pending deferred hold STOP before handling a new touch so rapid
+                     // follow-up taps (e.g. Backspace) never discard a scheduled companion STOP.
+-                    if (pendingDeferredHoldStop) {
+-                        deferredStopRunnable?.let { mainHandler.removeCallbacks(it) }
+-                        deferredStopRunnable = null
+-                        pendingDeferredHoldStop = false
+-                        stopVoiceHoldAcrossModes()
+-                    }
++                    deferredStopRunnable?.let { mainHandler.removeCallbacks(it) }
++                    deferredStopRunnable = null
+ 
+                     val btn = downButton
+                     if (!cfg.collapsed && btn != null) {

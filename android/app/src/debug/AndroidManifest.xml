@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Debug-only CLI receiver for ordinary adb shell (SHELL_UID holds android.permission.DUMP;
+             third-party apps cannot acquire DUMP, and this receiver is excluded from release APKs). -->
+        <receiver
+            android:name=".bridge.DockDebugCommandReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.openless.dock.action.COMMAND" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

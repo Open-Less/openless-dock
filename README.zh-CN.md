@@ -1,6 +1,6 @@
 # OpenLess Dock
 
-[English](README.md) · **简体中文** · [产品规格](docs/SPEC.md) · [macOS 规划](macos/README.md) · [贡献指南](CONTRIBUTING.md)
+[English](README.md) · **简体中文** · [Android 版](android/README.md) · [产品规格](docs/SPEC.md) · [macOS 规划](macos/README.md) · [贡献指南](CONTRIBUTING.md)
 
 在 Windows 平板、二合一电脑或掌机上，不用展开触摸键盘就能听写、退格和回车。**OpenLess Dock** 是 [OpenLess](https://github.com/Open-Less/openless) 的独立触屏悬浮条。OpenLess 负责录音、转写和插入文字，Dock 把常用按键放在屏幕边缘。
 
@@ -8,7 +8,7 @@
 
 ## 安装与首次听写
 
-Dock 目前支持 **Windows 10/11**。其他平台的进度见[各平台规划](#各平台规划)。
+Dock 现已支持 **Windows 10/11** 与 **Android 8+（API 26+，详见 [`android/`](android/README.md)）**。macOS 与 Linux 进度见[各平台规划](#各平台规划)。
 
 ### 1. 配置 OpenLess
 
@@ -72,7 +72,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## 中英文实时切换设置界面
+## 双端统一品牌 Logo 与中英文实时切换设置界面
+
+Windows 端（`.ico` 应用图标、任务栏、系统托盘、设置页顶栏）与 Android 端（自适应桌面图标、单色状态栏通知图标、设置页顶栏）采用同一套 OpenLess 家族几何品牌标识——高对比石墨开口环 + 哑光深灰竖排迷你悬浮胶囊 + 钴蓝语音主点：
+
+| 双端品牌 Logo 规范预览（`256px` → `16px`） | Windows 10 实机新版 Logo 与设置页 | Android 14 应用抽屉与官方 OpenLess 并排 |
+| :---: | :---: | :---: |
+| ![OpenLess Dock 品牌 Logo 预览](docs/assets/openless-dock-logo-preview.png) | ![Windows 10 实机新版品牌 Logo 与设置页](docs/assets/win10-new-logo-settings.png) | ![Android 14 应用抽屉官方 OpenLess 与 OpenLess Dock 并排对比](docs/assets/android-v2-new-logo-drawer.png) |
 
 按钮开关、排列方向、尺寸、显示策略、语音触发模式、透明度、贴边磁吸、静置降透明、底部任务栏开关与界面语言全部 **修改即生效，无需重启**：
 
@@ -90,7 +96,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
   1. **右键菜单一键勾选**：右键点击右下角托盘图标或悬浮条 → 勾选 / 取消勾选 **「底部任务栏快捷药丸（触屏）」**；
   2. **设置面板实时开关**：打开 **悬浮条设置 → 底部任务栏开关** 一键开 / 关（关闭后彻底释放且零后台定时器）；
   3. [命令行控制](#配置文件与-cli-控制)支持 `--toggle-pill`、`--show-pill` 和 `--hide-pill`。
-- **右下角托盘直接控制**：左键单击切换悬浮条显隐，双击直达设置（平板用户可将托盘里的蓝麦克风图标拖出 `^` 折叠区常驻任务栏）。
+- **右下角托盘直接控制**：左键单击切换悬浮条显隐，双击直达设置（平板用户可将托盘里的 OpenLess Dock 品牌图标拖出 `^` 折叠区常驻任务栏）。
 
 ![OpenLess Dock Windows 11 底部任务栏快捷开关药丸开启态与隐藏态实拍](docs/assets/taskbar-toggle-zh-CN.png)
 
@@ -102,6 +108,20 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ## Windows 10 实机实测（Build 19045 · 100% DPI）
 
 ![OpenLess Dock 在 Windows 10 桌面上的展开态、贴边耳柄、右键菜单与智能底栏药丸实拍](docs/assets/win10-showcase-zh-CN.png)
+
+---
+
+## Android 原生版（`android/` · Android 14 API 34 与官方 OpenLess 真机实测联调）
+
+基于 **Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService`** 实现，与 Windows 桌面端 1:1 对齐同心跑道药丸胶囊、圆形按钮、矢量图标与麦克风贴边耳，支持实时切换 **竖排 / 横排** 与 **紧凑 / 标准 / 大号** 三档尺寸、长按说话零拖移冲突、「仅输入框」自动显隐，以及 **双模 OpenLess Android 联调**（已实测零修改直连官方 `OpenLess_2.0.5-Beta.1` 触发真实录音转写 + 保留签名认证 Route A 桥接协议；详见 [`android/README.md`](android/README.md)）：
+
+| 官方 OpenLess 真机实时录音联调 | 横排胶囊悬浮条（支持紧凑/标准/大号） | 桌面同款图标设置页与自动识别 |
+| :---: | :---: | :---: |
+| ![Android 14 官方 OpenLess 实时录音联调](docs/assets/android-v2-openless-interop-recording.png) | ![Android 14 横排跑道药丸悬浮条](docs/assets/android-v2-horizontal-dock.png) | ![Android 14 桌面同款图标设置页与官方 OpenLess 识别](docs/assets/android-v2-settings-icons-zh.png) |
+
+| 新版启动图标与全 5 键竖排胶囊 | `24×56dp` 麦克风贴边悬浮耳 | 停止录音与三点波浪转写态 |
+| :---: | :---: | :---: |
+| ![Android 14 启动图标与全 5 键竖排胶囊](docs/assets/android-v2-launcher-and-dock.png) | ![Android 14 麦克风贴边悬浮耳实拍](docs/assets/android-v2-collapsed-ear.png) | ![Android 14 三点波浪转写态实拍](docs/assets/android-v2-openless-interop-processing.png) |
 
 ---
 
@@ -165,7 +185,7 @@ $dock = "$env:LOCALAPPDATA\OpenLessDock\OpenLessDock.exe"
 | 平台 | 目录 | 状态 | 原生技术栈 |
 | --- | --- | --- | --- |
 | **Windows 10 / 11** | [`windows/`](windows/) | **已可用（`v0.1.0`）** | Win32 `WS_EX_NOACTIVATE` + `WM_POINTER` + `SendInput` + COM UIA3（内置 `csc.exe`，~110 KB） |
-| **Android 8+ (API 26+)** | *下一站* | **下一站（调研完成）** | Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService` + 可选 Shizuku / OpenLess 联动 |
+| **Android 8+ (API 26+)** | [`android/`](android/) | **已可用（Android 14 实测通过）** | Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityService` + 签名认证 OpenLess Intent 桥接 |
 | **macOS 14+** | [`macos/`](macos/README.md) | 规划中 | Swift + AppKit `NSPanel`（`.nonactivatingPanel`）+ `NSStatusItem` + `CGEvent` + `AXUIElement` |
 | **Linux** | *待建* | 规划中 | Wayland `wlr-layer-shell` / X11 + OpenLess Fcitx5 / 虚拟输入 |
 

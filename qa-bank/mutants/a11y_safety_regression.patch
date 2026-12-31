@@ -1,0 +1,10 @@
+--- a/android/app/src/main/java/com/openless/dock/platform/DockAccessibilityService.kt
++++ b/android/app/src/main/java/com/openless/dock/platform/DockAccessibilityService.kt
+@@ -395,7 +395,6 @@
+         val winList = runCatching { windows }.getOrNull().orEmpty()
+         val eligible = winList
+             .filter { win ->
+-                (win.isFocused || win.isActive) &&
+                     win.type != AccessibilityWindowInfo.TYPE_SYSTEM &&
+                     win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
+             }

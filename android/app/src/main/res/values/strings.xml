@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenLess Dock</string>
+    <string name="accessibility_service_label">OpenLess Dock Input Bridge</string>
+    <string name="accessibility_service_desc">Enables zero-focus-steal Backspace, Enter, Undo, Voice Polish, and Text-Input auto-visibility for the OpenLess floating touch dock.</string>
+</resources>

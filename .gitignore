@@ -7,3 +7,14 @@ obj/
 *.zip
 .DS_Store
 Thumbs.db
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+dist/
+*.iml
+*.apk
+*.aab
+.aragorn/

@@ -1,0 +1,212 @@
+schema_version: 1
+journeys:
+- id: android-jvm-regression-suite
+  title: Android 40-test JVM regression suite (sender auth, session monotonicity, verified undo, logical cursor, polish guards)
+  surface: unit
+  cmd: GRADLE_RO_DEP_CACHE=/config/.gradle/caches GRADLE_USER_HOME=/tmp/gradle-qa-home ANDROID_HOME=/config/android-sdk /config/tools/gradle-8.11.1/bin/gradle -p android --project-cache-dir /tmp/gradle-proj-cache --offline --no-daemon --max-workers=1 -Dorg.gradle.jvmargs="-Xmx512m -XX:MaxMetaspaceSize=256m -XX:+UseSerialGC -Dfile.encoding=UTF-8" --console=plain testDebugUnitTest --rerun
+  script: null
+  timeout_secs: 360
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:12:42.551633138+00:00
+  empirical:
+    mode: none
+    finding_ids:
+    - F-d9a55e687239
+    - F-f239f23348a9
+    - F-6a4a30257bf1
+    - F-38505d48fe91
+    - F-d78ab0547dd1
+    - F-8d6a978f1150
+    - F-4562397d80c4
+    - F-b423659c323d
+    - F-49486616351c
+- id: android-platform-boundary-invariants
+  title: Android manifest permission, active-window accessibility, and overlay teardown invariant verifier
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: retired
+  source_requirement: null
+  created_at: 2026-12-30T12:12:42.685351514+00:00
+  empirical:
+    mode: none
+    finding_ids:
+    - F-d9a55e687239
+    - F-f239f23348a9
+    - F-38505d48fe91
+    - F-5118b966e44a
+    - F-ee6f2a36df10
+    - F-b7ab38c0e4bf
+    - F-17e7764e6691
+- id: android-bridge-security-mutant-gate
+  title: Bridge signature/UID auth and malformed-state rejection mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite bridge
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:21:51.284140871+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-d9a55e687239
+    - F-f239f23348a9
+    - F-6a4a30257bf1
+    - F-38505d48fe91
+    - F-67f6741508cf
+    - F-d78ab0547dd1
+    mutant_patch: qa-bank/mutants/bridge_security_regression.patch
+- id: android-a11y-safety-mutant-gate
+  title: Accessibility active-window, verified-undo, logical-cursor, and polish-guard mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite a11y
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:21:51.451843843+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-5118b966e44a
+    - F-8d6a978f1150
+    - F-4562397d80c4
+    - F-b423659c323d
+    - F-49486616351c
+    - F-8fb49ae129df
+    - F-72497dd1eeba
+    - F-d5796d0ccbe2
+    - F-8c75348ed38f
+    mutant_patch: qa-bank/mutants/a11y_safety_regression.patch
+- id: android-overlay-lifecycle-mutant-gate
+  title: Overlay deferred-STOP flush and teardown hold-cancellation mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite overlay
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:21:52.397213147+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-ee6f2a36df10
+    - F-b7ab38c0e4bf
+    - F-17e7764e6691
+    - F-c41dff683ee1
+    - F-6b6159c9c4a8
+    - F-2ce35cd68b5d
+    - F-2a70b7da224e
+    - F-8073e61e9b61
+    - F-72497dd1eeba
+    - F-d5796d0ccbe2
+    mutant_patch: qa-bank/mutants/overlay_teardown_regression.patch
+- id: android-manifest-permission-mutant-gate
+  title: AndroidManifest receiver signature-permission mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite bridge
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:27:36.372523140+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-d9a55e687239
+    - F-f239f23348a9
+    - F-b46a16ccc3da
+    mutant_patch: qa-bank/mutants/manifest_permission_regression.patch
+- id: android-receiver-auth-mutant-gate
+  title: DockCommandReceiver anti-squatting sender-auth mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite bridge
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-30T12:27:43.731419235+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-6a4a30257bf1
+    - F-38505d48fe91
+    - F-b46a16ccc3da
+    - F-4ad389c28c97
+    mutant_patch: qa-bank/mutants/receiver_auth_regression.patch
+- id: probe-cancel-fallback
+  title: Verify cancel path never delegates to voice trigger
+  surface: unit
+  cmd: bash qa-bank/scripts/probe-cancel-fallback.sh
+  script: qa-bank/scripts/probe-cancel-fallback.sh
+  timeout_secs: 60
+  retries: 0
+  tags:
+  - unit
+  - adopted-probe
+  - red-probe-verified
+  status: active
+  source_requirement: audit:qa5-20261231-003330
+  created_at: 2026-12-31T00:37:29.920228009+00:00
+  empirical:
+    mode: none
+    finding_id: F-e838b16d41b0
+    adopted_from_audit_id: qa5-20261231-003330
+    adopted_probe_cmd_sha256: d0c9444ad98e4760e3c197de9cda0b04621470e5acd7e122ab8d99c88d4aa4fb
+- id: android-session-id-collision-mutant-gate
+  title: External/local session ID collision and cancel dispatch mutant falsification gate
+  surface: unit
+  cmd: python3 android/scripts/verify_platform_invariants.py --suite bridge
+  script: null
+  timeout_secs: 30
+  retries: 0
+  tags:
+  - unit
+  status: active
+  source_requirement: null
+  created_at: 2026-12-31T00:37:42.951025566+00:00
+  empirical:
+    mode: mutant
+    finding_ids:
+    - F-03196d0e63ae
+    - F-0166d5939434
+    - F-216098fed89f
+    - F-13161df9ca8e
+    - F-67d608737ae0
+    - F-769a36c74db3
+    - F-cd6174c6b15b
+    - F-347c78b325ab
+    - F-8073e61e9b61
+    - F-1e9a672c1cd4
+    - F-f6eb087ef35c
+    - F-67a51c9498a2
+    - F-7a3429b9850a
+    - F-02cc5ba5eda9
+    - F-5e9d2fc72844
+    - F-bab0e81b44fa
+    - F-ad7fe2ec5f0a
+    mutant_patch: qa-bank/mutants/session_id_collision_regression.patch

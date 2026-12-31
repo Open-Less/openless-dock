@@ -57,6 +57,7 @@ namespace OpenLessDock
         private ModernButton _btnDone;
 
         private bool _olRunning;
+        private Icon _ownedBrandIcon;
 
         public SettingsForm(DockConfig config, OpenLessBridge bridge, DockForm dock)
         {
@@ -65,7 +66,9 @@ namespace OpenLessDock
             _dpi = NativeInput.GetSystemDpiScale();
             _olRunning = _bridge.IsOpenLessRunning();
 
-            ShowIcon = false;
+            ShowIcon = true;
+            _ownedBrandIcon = DockForm.BuildBrandIcon();
+            Icon = _ownedBrandIcon;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -93,27 +96,40 @@ namespace OpenLessDock
             int contentW = totalW - padX * 2;
             int y = S(14);
 
-            // Header: title + version badge + master toggle
+            // Header: 38dp brand mark aligned cleanly beside 2-line title + connection status
+            var logoBox = new Panel();
+            logoBox.Size = new Size(S(38), S(38));
+            logoBox.Location = new Point(padX, y + S(1));
+            logoBox.BackColor = Color.Transparent;
+            logoBox.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                pe.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                pe.Graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                GlyphRenderer.DrawBrandMark(pe.Graphics, new RectangleF(0.5f, 0.5f, logoBox.Width - 1f, logoBox.Height - 1f), true);
+            };
+            Controls.Add(logoBox);
+
+            int titleX = padX + S(46);
             _lblTitle = new Label();
             _lblTitle.UseMnemonic = false;
-            _lblTitle.Font = new Font(Strings.FontFamilyName(), 14.0f, FontStyle.Bold);
+            _lblTitle.Font = new Font(Strings.FontFamilyName(), 13.5f, FontStyle.Bold);
             _lblTitle.ForeColor = UiTheme.TextPrimary;
             _lblTitle.BackColor = Color.Transparent;
             _lblTitle.AutoSize = true;
-            _lblTitle.Location = new Point(padX, y);
+            _lblTitle.Location = new Point(titleX, y);
             Controls.Add(_lblTitle);
 
             _togEnabled = new ModernToggle();
             _togEnabled.Size = new Size(S(42), S(24));
-            _togEnabled.Location = new Point(totalW - padX - _togEnabled.Width, y + S(3));
+            _togEnabled.Location = new Point(totalW - padX - _togEnabled.Width, y + S(8));
             _togEnabled.CheckedChanged += OnUiChanged;
             Controls.Add(_togEnabled);
 
-            y += S(28);
+            y += S(25);
 
             var statusDot = new Panel();
             statusDot.Size = new Size(S(7), S(7));
-            statusDot.Location = new Point(padX + S(1), y + S(6));
+            statusDot.Location = new Point(titleX + S(1), y + S(6));
             statusDot.BackColor = Color.Transparent;
             statusDot.Paint += delegate(object s, PaintEventArgs pe)
             {
@@ -128,10 +144,10 @@ namespace OpenLessDock
             _lblConnText.AutoSize = true;
             _lblConnText.Font = new Font(Strings.FontFamilyName(), 8.4f);
             _lblConnText.ForeColor = UiTheme.TextSecondary;
-            _lblConnText.Location = new Point(padX + S(14), y + S(1));
+            _lblConnText.Location = new Point(titleX + S(13), y + S(1));
             Controls.Add(_lblConnText);
 
-            y += S(24);
+            y += S(27);
             AddDivider(padX, y, contentW);
             y += S(12);
 
@@ -538,6 +554,17 @@ namespace OpenLessDock
             _dock.ApplyConfig(next, true);
             if (langChanged)
                 ApplyLocalizedText();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _ownedBrandIcon != null)
+            {
+                if (_ownedBrandIcon != SystemIcons.Application)
+                    _ownedBrandIcon.Dispose();
+                _ownedBrandIcon = null;
+            }
+            base.Dispose(disposing);
         }
     }
 }

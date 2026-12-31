@@ -1,0 +1,9 @@
+--- a/android/app/src/main/java/com/openless/dock/bridge/OpenLessAndroidBridge.kt
++++ b/android/app/src/main/java/com/openless/dock/bridge/OpenLessAndroidBridge.kt
+@@ -106,5 +106,4 @@
+     private fun allocateLocalSessionId(): Long {
+-        val id = maxOf(seq.get(), latestExternalSessionId) + 1L
+-        seq.set(id)
++        val id = seq.incrementAndGet()
+         return id
+     }

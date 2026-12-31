@@ -1,0 +1,12 @@
+--- a/android/app/src/main/java/com/openless/dock/bridge/OpenLessAndroidBridge.kt
++++ b/android/app/src/main/java/com/openless/dock/bridge/OpenLessAndroidBridge.kt
+@@ -171,8 +171,7 @@
+         val parsed = when (rawState?.trim()?.lowercase()) {
+             "recording" -> DictationState.Recording
+             "processing" -> DictationState.Processing
+-            "idle" -> DictationState.Idle
+-            else -> return false
++            else -> DictationState.Idle
+         }
+         if (incomingSessionId < 0L || incomingSessionId >= MAX_VALID_SESSION_ID) {
+             return false
