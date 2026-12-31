@@ -125,6 +125,10 @@ def check_bridge_security() -> None:
     assert "sendOrderedBroadcast(" in bridge_src and "resultCode == Activity.RESULT_OK" in bridge_src and "rollbackUnacknowledgedStart(" in bridge_src, (
         "SignedBridge commands must require ordered-broadcast Activity.RESULT_OK delivery ACK with rollback/recovery on drop"
     )
+    android_readme = read(ROOT / "README.md")
+    assert "optional `sessionId`" not in android_readme and "monotonic `sessionId > 0`" in android_readme, (
+        "android/README.md must document sessionId > 0 as required for SignedBridge OPENLESS_STATE_CHANGED"
+    )
 
 
 def check_a11y_safety() -> None:
@@ -167,6 +171,9 @@ def check_a11y_safety() -> None:
     )
     assert "officialHoldRecovery" in a11y_src and "flushPendingOfficialHoldActionIfReady" in a11y_src and "hasActiveOfficialImeHold" in a11y_src, (
         "DockAccessibilityService must retain official IME hold ownership and flush deferred STOP/CANCEL across overlay teardown"
+    )
+    assert "OfficialHoldRecoveryGuard" in a11y_src and "canAutoActOnWindow(" in a11y_src and "requiredWindowId" in a11y_src, (
+        "Deferred OfficialInterop IME recovery must strictly bind to originating windowId and TTL so newer recordings are never cancelled"
     )
     assert "abortPendingPolishCompletion(" in a11y_src and "completePendingPolishOnce(" in a11y_src, (
         "DockAccessibilityService must notify pending runtime polish completion on teardown/unbind so overlay never strands in Processing"

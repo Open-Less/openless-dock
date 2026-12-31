@@ -91,6 +91,7 @@ journeys:
     - F-8fb49ae129df
     - F-72497dd1eeba
     - F-d5796d0ccbe2
+    - F-8c75348ed38f
     mutant_patch: qa-bank/mutants/a11y_safety_regression.patch
 - id: android-overlay-lifecycle-mutant-gate
   title: Overlay deferred-STOP flush and teardown hold-cancellation mutant falsification gate
@@ -207,4 +208,5 @@ journeys:
     - F-02cc5ba5eda9
     - F-5e9d2fc72844
     - F-bab0e81b44fa
+    - F-ad7fe2ec5f0a
     mutant_patch: qa-bank/mutants/session_id_collision_regression.patch

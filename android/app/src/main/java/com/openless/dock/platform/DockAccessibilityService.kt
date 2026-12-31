@@ -13,6 +13,7 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Toast
 import com.openless.dock.BuildConfig
 import com.openless.dock.bridge.CompanionLinkMode
 import com.openless.dock.bridge.OfficialInteropStateParser
@@ -22,6 +23,7 @@ import com.openless.dock.bridge.PendingTerminationTracker
 import com.openless.dock.data.ConfigStore
 import com.openless.dock.data.DeepSeekPolishClient
 import com.openless.dock.model.DictationState
+import com.openless.dock.model.DockStrings
 import com.openless.dock.model.PolishApplyGuard
 import com.openless.dock.model.RuntimePolishPolicy
 import com.openless.dock.model.SoftKeyboardPolicy
@@ -40,6 +42,24 @@ enum class OfficialVoiceTriggerResult {
     AlreadyStopped,
     OpenLessUiNotActive,
     AccessibilityNotRunning,
+}
+
+/**
+ * Pure identity & lifetime guard for deferred OfficialInterop IME STOP/CANCEL recovery.
+ * Because unmodified official OpenLess exposes no recording session ID in its accessibility tree,
+ * deferred recovery is STRICTLY bound to the originating IME windowId and a short grace TTL so
+ * it can NEVER cancel or stop an unrelated newer recording in a recreated IME window.
+ */
+data class OfficialHoldRecoveryGuard(
+    val boundImeWindowId: Int,
+    val expiresAtUptimeMs: Long,
+) {
+    fun canAutoActOnWindow(candidateWindowId: Int, nowUptimeMs: Long): Boolean =
+        boundImeWindowId > 0 &&
+            candidateWindowId == boundImeWindowId &&
+            nowUptimeMs <= expiresAtUptimeMs
+
+    fun isExpired(nowUptimeMs: Long): Boolean = nowUptimeMs > expiresAtUptimeMs
 }
 
 /**
@@ -190,6 +210,8 @@ class DockAccessibilityService : AccessibilityService() {
             val satisfied = officialHoldRecovery.clearIfExternalStateSatisfies(hint)
             if (satisfied || hint == DictationState.Idle) {
                 activeOfficialImeHold = false
+                activeOfficialHoldWindowId = -1
+                officialHoldGuard = null
             }
             satisfied
         }
@@ -303,23 +325,50 @@ class DockAccessibilityService : AccessibilityService() {
         Log.i(TAG, "SOFT_KEYBOARD_MODE mode=AUTO ok=$ok forceClear=$forceClear")
     }
 
-    private fun readOfficialOpenLessImeState(): DictationState? {
-        val imeVoiceNode = findOfficialOpenLessImeNode(wantCancel = false) ?: return null
+    private fun readOfficialOpenLessImeState(requiredWindowId: Int? = null): DictationState? {
+        val imeVoiceNode = findOfficialOpenLessImeNode(wantCancel = false, requiredWindowId = requiredWindowId) ?: return null
         return OfficialInteropStateParser.parseImeVoiceContentDescription(
             imeVoiceNode.contentDescription?.toString(),
         )
     }
 
+    private fun findOfficialOpenLessImeWindowId(): Int? {
+        val winList = runCatching { windows }.getOrNull().orEmpty()
+        for (win in winList) {
+            if (win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+            val root = runCatching { win.root }.getOrNull() ?: continue
+            if (root.packageName?.toString() == OpenLessAndroidBridge.OPENLESS_PACKAGE) {
+                return win.id
+            }
+        }
+        return null
+    }
+
+    private fun clearOfficialHoldStateLocked() {
+        activeOfficialImeHold = false
+        activeOfficialHoldWindowId = -1
+        officialHoldGuard = null
+        officialHoldRecovery.clearOnConfirmedSuccess()
+    }
+
     private fun scheduleOfficialHoldRecoveryTimer() {
+        val nowMs = SystemClock.uptimeMillis()
         val delayMs = synchronized(officialHoldLock) {
             if (officialRecoveryScheduled || !officialHoldRecovery.hasPending()) {
                 null
             } else {
+                val guard = officialHoldGuard
                 val next = officialHoldRecovery.nextRetryDelayMs()
-                if (next != null) {
+                val effectiveDelay = when {
+                    guard == null -> null
+                    guard.isExpired(nowMs) -> 0L
+                    next != null -> min(next, (guard.expiresAtUptimeMs - nowMs).coerceAtLeast(1L))
+                    else -> (guard.expiresAtUptimeMs - nowMs).coerceAtLeast(1L)
+                }
+                if (effectiveDelay != null) {
                     officialRecoveryScheduled = true
                 }
-                next
+                effectiveDelay
             }
         }
         if (delayMs != null) {
@@ -335,63 +384,73 @@ class DockAccessibilityService : AccessibilityService() {
     }
 
     internal fun flushPendingOfficialHoldActionIfReady() {
-        val action = synchronized(officialHoldLock) { officialHoldRecovery.pendingAction }
+        val nowMs = SystemClock.uptimeMillis()
+        val (action, guard) = synchronized(officialHoldLock) {
+            officialHoldRecovery.pendingAction to officialHoldGuard
+        }
         if (action == PendingCompanionAction.NONE) return
 
         if (OpenLessAndroidBridge.detectLinkMode(this) != CompanionLinkMode.OfficialInterop) {
-            synchronized(officialHoldLock) {
-                activeOfficialImeHold = false
-                officialHoldRecovery.clearOnConfirmedSuccess()
-            }
+            synchronized(officialHoldLock) { clearOfficialHoldStateLocked() }
             cancelOfficialHoldRecoveryTimer()
+            return
+        }
+
+        val liveImeWindowId = findOfficialOpenLessImeWindowId()
+        val windowChanged = liveImeWindowId != null &&
+            (guard == null || !guard.canAutoActOnWindow(liveImeWindowId, nowMs))
+        val expired = guard == null || guard.isExpired(nowMs)
+
+        if (windowChanged || expired) {
+            // Original IME window closed/changed or short grace TTL expired: NEVER blindly click
+            // Cancel/Stop in a recreated IME window that could belong to a brand-new recording.
+            synchronized(officialHoldLock) { clearOfficialHoldStateLocked() }
+            cancelOfficialHoldRecoveryTimer()
+            Log.w(TAG, "OFFICIAL_INTEROP_RECOVERY_EXPIRED windowChanged=$windowChanged expired=$expired")
+            val msg = DockStrings.t("toast.openLessManualStopNeeded", ConfigStore.current(this).language)
+            runCatching { Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show() }
+            return
+        }
+
+        val boundWinId = guard.boundImeWindowId
+        if (liveImeWindowId == null) {
+            scheduleOfficialHoldRecoveryTimer()
             return
         }
 
         when (action) {
             PendingCompanionAction.CANCEL_SESSION -> {
-                val res = executeCancelOfficialOpenLessVoice()
+                val res = executeCancelOfficialOpenLessVoiceInWindow(requiredWindowId = boundWinId)
                 if (res == OfficialVoiceTriggerResult.TriggeredIme) {
-                    synchronized(officialHoldLock) {
-                        activeOfficialImeHold = false
-                        officialHoldRecovery.clearOnConfirmedSuccess()
-                    }
+                    synchronized(officialHoldLock) { clearOfficialHoldStateLocked() }
                     cancelOfficialHoldRecoveryTimer()
                     OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
-                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=cancel result=triggered_ime")
+                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=cancel result=triggered_ime win=$boundWinId")
                     return
                 }
-                if (readOfficialOpenLessImeState() == DictationState.Idle) {
-                    synchronized(officialHoldLock) {
-                        activeOfficialImeHold = false
-                        officialHoldRecovery.clearOnConfirmedSuccess()
-                    }
+                if (readOfficialOpenLessImeState(requiredWindowId = boundWinId) == DictationState.Idle) {
+                    synchronized(officialHoldLock) { clearOfficialHoldStateLocked() }
                     cancelOfficialHoldRecoveryTimer()
                     OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
-                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=cancel result=already_idle")
+                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=cancel result=already_idle win=$boundWinId")
                     return
                 }
                 scheduleOfficialHoldRecoveryTimer()
             }
             PendingCompanionAction.STOP_HOLD -> {
-                val res = executeStopOfficialOpenLessVoice()
+                val res = executeStopOfficialOpenLessVoiceInWindow(requiredWindowId = boundWinId)
                 if (res == OfficialVoiceTriggerResult.TriggeredIme) {
-                    synchronized(officialHoldLock) {
-                        activeOfficialImeHold = false
-                        officialHoldRecovery.clearOnConfirmedSuccess()
-                    }
+                    synchronized(officialHoldLock) { clearOfficialHoldStateLocked() }
                     cancelOfficialHoldRecoveryTimer()
                     OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Processing)
-                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=stop result=triggered_ime")
+                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=stop result=triggered_ime win=$boundWinId")
                     return
                 }
                 if (res == OfficialVoiceTriggerResult.AlreadyStopped) {
-                    synchronized(officialHoldLock) {
-                        activeOfficialImeHold = false
-                        officialHoldRecovery.clearOnConfirmedSuccess()
-                    }
+                    synchronized(officialHoldLock) { clearOfficialHoldStateLocked() }
                     cancelOfficialHoldRecoveryTimer()
                     OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
-                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=stop result=already_stopped")
+                    Log.i(TAG, "OFFICIAL_INTEROP_RECOVERY action=stop result=already_stopped win=$boundWinId")
                     return
                 }
                 scheduleOfficialHoldRecoveryTimer()
@@ -430,10 +489,13 @@ class DockAccessibilityService : AccessibilityService() {
         return OfficialVoiceTriggerResult.OpenLessUiNotActive
     }
 
-    fun executeCancelOfficialOpenLessVoice(): OfficialVoiceTriggerResult {
+    fun executeCancelOfficialOpenLessVoice(): OfficialVoiceTriggerResult =
+        executeCancelOfficialOpenLessVoiceInWindow(requiredWindowId = null)
+
+    private fun executeCancelOfficialOpenLessVoiceInWindow(requiredWindowId: Int?): OfficialVoiceTriggerResult {
         // Strictly click only an explicit Cancel control — never delegate to voice toggle, which
         // could accidentally commit/finish dictation or start a new recording when idle.
-        findOfficialOpenLessImeNode(wantCancel = true)?.let { cancelBtn ->
+        findOfficialOpenLessImeNode(wantCancel = true, requiredWindowId = requiredWindowId)?.let { cancelBtn ->
             val ok = runCatching { cancelBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
             if (ok) {
                 Log.i(TAG, "OFFICIAL_INTEROP_CANCEL target=ime_cancel ok=true")
@@ -461,10 +523,14 @@ class DockAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun findOfficialOpenLessImeNode(wantCancel: Boolean): AccessibilityNodeInfo? {
+    private fun findOfficialOpenLessImeNode(
+        wantCancel: Boolean,
+        requiredWindowId: Int? = null,
+    ): AccessibilityNodeInfo? {
         val winList = runCatching { windows }.getOrNull().orEmpty()
         for (win in winList) {
             if (win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+            if (requiredWindowId != null && win.id != requiredWindowId) continue
             val root = runCatching { win.root }.getOrNull() ?: continue
             if (root.packageName?.toString() != OpenLessAndroidBridge.OPENLESS_PACKAGE) continue
             val match = findNodeInBoundedTree(root) { node ->
@@ -697,10 +763,12 @@ class DockAccessibilityService : AccessibilityService() {
             if (ok) {
                 synchronized(officialHoldLock) {
                     activeOfficialImeHold = true
+                    activeOfficialHoldWindowId = imeBtn.windowId
+                    officialHoldGuard = null
                     officialHoldRecovery.clearOnConfirmedSuccess()
                 }
                 cancelOfficialHoldRecoveryTimer()
-                Log.i(TAG, "OFFICIAL_INTEROP_HOLD_START target=ime ok=true")
+                Log.i(TAG, "OFFICIAL_INTEROP_HOLD_START target=ime ok=true win=${imeBtn.windowId}")
                 return OfficialVoiceTriggerResult.TriggeredIme
             }
         }
@@ -708,11 +776,14 @@ class DockAccessibilityService : AccessibilityService() {
         return OfficialVoiceTriggerResult.OpenLessUiNotActive
     }
 
-    fun executeStopOfficialOpenLessVoice(): OfficialVoiceTriggerResult {
+    fun executeStopOfficialOpenLessVoice(): OfficialVoiceTriggerResult =
+        executeStopOfficialOpenLessVoiceInWindow(requiredWindowId = null)
+
+    private fun executeStopOfficialOpenLessVoiceInWindow(requiredWindowId: Int?): OfficialVoiceTriggerResult {
         // Strictly inspect live OpenLess IME voice state before clicking; NEVER click the
         // stateless floating overlay bubble on release so a hold release can never restart an
         // already-stopped dictation session.
-        findOfficialOpenLessImeNode(wantCancel = false)?.let { imeBtn ->
+        findOfficialOpenLessImeNode(wantCancel = false, requiredWindowId = requiredWindowId)?.let { imeBtn ->
             val currentImeState = OfficialInteropStateParser.parseImeVoiceContentDescription(
                 imeBtn.contentDescription?.toString(),
             )
@@ -928,6 +999,7 @@ class DockAccessibilityService : AccessibilityService() {
         private const val MAX_BFS_VISITED = 240
         private const val MAX_BFS_QUEUE = 256
         private const val MAX_BFS_CHILDREN_PER_NODE = 64
+        private const val OFFICIAL_RECOVERY_TTL_MS = 5_000L
 
         @Volatile
         private var activeInstance: DockAccessibilityService? = null
@@ -937,7 +1009,23 @@ class DockAccessibilityService : AccessibilityService() {
         @Volatile
         private var activeOfficialImeHold: Boolean = false
 
-        private val officialHoldRecovery = PendingTerminationTracker(maxAutoRetries = 12)
+        @Volatile
+        private var activeOfficialHoldWindowId: Int = -1
+
+        @Volatile
+        private var officialHoldGuard: OfficialHoldRecoveryGuard? = null
+
+        private val officialHoldRecovery = PendingTerminationTracker(maxAutoRetries = 6)
+
+        private fun armOfficialRecoveryLocked(action: PendingCompanionAction) {
+            if (!activeOfficialImeHold || activeOfficialHoldWindowId <= 0) return
+            officialHoldRecovery.arm(action)
+            officialHoldRecovery.resetAutoRetryBudget()
+            officialHoldGuard = OfficialHoldRecoveryGuard(
+                boundImeWindowId = activeOfficialHoldWindowId,
+                expiresAtUptimeMs = SystemClock.uptimeMillis() + OFFICIAL_RECOVERY_TTL_MS,
+            )
+        }
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -973,20 +1061,22 @@ class DockAccessibilityService : AccessibilityService() {
             val instance = activeInstance
             if (instance == null) {
                 synchronized(officialHoldLock) {
-                    if (activeOfficialImeHold) {
-                        officialHoldRecovery.arm(PendingCompanionAction.STOP_HOLD)
-                        officialHoldRecovery.resetAutoRetryBudget()
-                    }
+                    armOfficialRecoveryLocked(PendingCompanionAction.STOP_HOLD)
                 }
                 return OfficialVoiceTriggerResult.AccessibilityNotRunning
             }
-            val result = instance.executeStopOfficialOpenLessVoice()
+            val boundWin = synchronized(officialHoldLock) {
+                activeOfficialHoldWindowId.takeIf { activeOfficialImeHold && it > 0 }
+            }
+            val result = instance.executeStopOfficialOpenLessVoiceInWindow(requiredWindowId = boundWin)
             when (result) {
                 OfficialVoiceTriggerResult.TriggeredIme,
                 OfficialVoiceTriggerResult.AlreadyStopped,
                 -> {
                     synchronized(officialHoldLock) {
                         activeOfficialImeHold = false
+                        activeOfficialHoldWindowId = -1
+                        officialHoldGuard = null
                         officialHoldRecovery.clearOnConfirmedSuccess()
                     }
                     instance.cancelOfficialHoldRecoveryTimer()
@@ -996,9 +1086,8 @@ class DockAccessibilityService : AccessibilityService() {
                 OfficialVoiceTriggerResult.TriggeredOverlay,
                 -> {
                     val shouldRetry = synchronized(officialHoldLock) {
-                        if (activeOfficialImeHold) {
-                            officialHoldRecovery.arm(PendingCompanionAction.STOP_HOLD)
-                            officialHoldRecovery.resetAutoRetryBudget()
+                        if (activeOfficialImeHold && activeOfficialHoldWindowId > 0) {
+                            armOfficialRecoveryLocked(PendingCompanionAction.STOP_HOLD)
                             true
                         } else {
                             false
@@ -1016,34 +1105,37 @@ class DockAccessibilityService : AccessibilityService() {
             val instance = activeInstance
             if (instance == null) {
                 synchronized(officialHoldLock) {
-                    if (activeOfficialImeHold) {
-                        officialHoldRecovery.arm(PendingCompanionAction.CANCEL_SESSION)
-                        officialHoldRecovery.resetAutoRetryBudget()
-                    }
+                    armOfficialRecoveryLocked(PendingCompanionAction.CANCEL_SESSION)
                 }
                 return OfficialVoiceTriggerResult.AccessibilityNotRunning
             }
-            val result = instance.executeCancelOfficialOpenLessVoice()
+            val boundWin = synchronized(officialHoldLock) {
+                activeOfficialHoldWindowId.takeIf { activeOfficialImeHold && it > 0 }
+            }
+            val result = instance.executeCancelOfficialOpenLessVoiceInWindow(requiredWindowId = boundWin)
             if (result == OfficialVoiceTriggerResult.TriggeredIme) {
                 synchronized(officialHoldLock) {
                     activeOfficialImeHold = false
+                    activeOfficialHoldWindowId = -1
+                    officialHoldGuard = null
                     officialHoldRecovery.clearOnConfirmedSuccess()
                 }
                 instance.cancelOfficialHoldRecoveryTimer()
                 return result
             }
-            if (instance.readOfficialOpenLessImeState() == DictationState.Idle) {
+            if (instance.readOfficialOpenLessImeState(requiredWindowId = boundWin) == DictationState.Idle) {
                 synchronized(officialHoldLock) {
                     activeOfficialImeHold = false
+                    activeOfficialHoldWindowId = -1
+                    officialHoldGuard = null
                     officialHoldRecovery.clearOnConfirmedSuccess()
                 }
                 instance.cancelOfficialHoldRecoveryTimer()
                 return OfficialVoiceTriggerResult.AlreadyStopped
             }
             val shouldRetry = synchronized(officialHoldLock) {
-                if (activeOfficialImeHold) {
-                    officialHoldRecovery.arm(PendingCompanionAction.CANCEL_SESSION)
-                    officialHoldRecovery.resetAutoRetryBudget()
+                if (activeOfficialImeHold && activeOfficialHoldWindowId > 0) {
+                    armOfficialRecoveryLocked(PendingCompanionAction.CANCEL_SESSION)
                     true
                 } else {
                     false

@@ -40,7 +40,7 @@ Native **Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `AccessibilityS
     - `com.openless.app.action.DOCK_STOP_DICTATION`
     - `com.openless.app.action.DOCK_CANCEL_DICTATION`
     - `com.openless.app.action.DOCK_VOICE_POLISH`
-  - Incoming signed-bridge dictation state broadcast (`com.openless.dock.action.OPENLESS_STATE_CHANGED`, extras `state` = `"idle" | "recording" | "processing"` and optional `sessionId`).
+  - Incoming signed-bridge dictation state broadcast (`com.openless.dock.action.OPENLESS_STATE_CHANGED`, extras `state` = `"idle" | "recording" | "processing"` and **required** monotonic `sessionId > 0` echoing the originating command's `sessionId` or strictly increasing for companion-initiated sessions; unversioned `sessionId == 0` broadcasts are rejected while a versioned session is active).
   - Debug CLI commands (`com.openless.dock.action.COMMAND`) are strictly `BuildConfig.DEBUG`-only and signature-permission guarded (`ori_v`, `ori_h`, `size_compact`, `size_medium`, `size_large`, `reset_pos`, etc.).
 
 ## Build & Unit Tests
@@ -92,7 +92,7 @@ Supported commands: `show`, `hide`, `toggle`, `collapse`, `expand`, `mode_hold`,
 
 ## Companion OpenLess Android Bridge (~30 lines)
 
-To connect OpenLess Android (`com.openless.app`) to OpenLess Dock without coupling UI layers, register a lightweight `BroadcastReceiver` in OpenLess Android listening to the 5 `com.openless.app.action.DOCK_*` ordered broadcasts (setting `resultCode = Activity.RESULT_OK` to acknowledge delivery) and forwarding them to `OpenLessRuntimeService`, while emitting `com.openless.dock.action.OPENLESS_STATE_CHANGED` whenever dictation transitions between `idle`, `recording`, and `processing`.
+To connect OpenLess Android (`com.openless.app`) to OpenLess Dock without coupling UI layers, register a lightweight `BroadcastReceiver` in OpenLess Android listening to the 5 `com.openless.app.action.DOCK_*` ordered broadcasts (setting `resultCode = Activity.RESULT_OK` to acknowledge delivery) and forwarding them to `OpenLessRuntimeService`, while emitting `com.openless.dock.action.OPENLESS_STATE_CHANGED` with `state` and required monotonic `sessionId > 0` whenever dictation transitions between `idle`, `recording`, and `processing`.
 
 ## License
 

@@ -15,6 +15,7 @@ import com.openless.dock.model.DockGeometry
 import com.openless.dock.model.PolishApplyGuard
 import com.openless.dock.model.RuntimePolishPolicy
 import com.openless.dock.model.SoftKeyboardPolicy
+import com.openless.dock.platform.OfficialHoldRecoveryGuard
 import com.openless.dock.platform.PendingLogicalCursor
 import com.openless.dock.platform.VerifiedUndoStack
 import org.junit.Assert.assertEquals
@@ -519,5 +520,20 @@ class SecurityAndConcurrencyRegressionTest {
         assertFalse(tracker.rollbackUnacknowledgedStart(s2))
         assertEquals(DictationState.Recording, tracker.state)
         assertTrue(tracker.hasActiveHold())
+    }
+
+    @Test
+    fun officialHoldRecoveryGuardNeverCancelsRecreatedOrExpiredImeWindow() {
+        val guard = OfficialHoldRecoveryGuard(boundImeWindowId = 104, expiresAtUptimeMs = 15_000L)
+        // Same IME window within grace TTL is authorized
+        assertTrue(guard.canAutoActOnWindow(candidateWindowId = 104, nowUptimeMs = 12_500L))
+        assertFalse(guard.isExpired(12_500L))
+
+        // Different recreated IME window (new recording) is STRICTLY rejected
+        assertFalse(guard.canAutoActOnWindow(candidateWindowId = 105, nowUptimeMs = 12_500L))
+
+        // Expired TTL is STRICTLY rejected even for same windowId
+        assertTrue(guard.isExpired(15_001L))
+        assertFalse(guard.canAutoActOnWindow(candidateWindowId = 104, nowUptimeMs = 15_001L))
     }
 }
