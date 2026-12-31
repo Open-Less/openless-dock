@@ -122,6 +122,9 @@ def check_bridge_security() -> None:
     assert m_toggle is not None and "armAndScheduleRecovery(appCtx, PendingCompanionAction.STOP_HOLD" in m_toggle.group(0), (
         "toggleDictation must arm recovery when stopping an active companion recording fails"
     )
+    assert "sendOrderedBroadcast(" in bridge_src and "resultCode == Activity.RESULT_OK" in bridge_src and "rollbackUnacknowledgedStart(" in bridge_src, (
+        "SignedBridge commands must require ordered-broadcast Activity.RESULT_OK delivery ACK with rollback/recovery on drop"
+    )
 
 
 def check_a11y_safety() -> None:

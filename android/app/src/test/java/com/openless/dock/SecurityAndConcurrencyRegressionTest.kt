@@ -498,4 +498,26 @@ class SecurityAndConcurrencyRegressionTest {
         assertTrue(tracker.applyExternalState("idle", incomingSessionId = 42L))
         assertEquals(DictationState.Idle, tracker.state)
     }
+
+    @Test
+    fun unacknowledgedStartRollsBackUnlessExternallyConfirmed() {
+        val tracker = DictationSessionTracker()
+        val s1 = tracker.beginHold(companionOwned = true)!!
+        assertEquals(DictationState.Recording, tracker.state)
+        assertTrue(tracker.hasActiveHold())
+
+        // Dropped START broadcast (no Activity.RESULT_OK ACK, no external state echo) rolls back cleanly
+        assertTrue(tracker.rollbackUnacknowledgedStart(s1))
+        assertEquals(DictationState.Idle, tracker.state)
+        assertFalse(tracker.hasActiveHold())
+        assertFalse(tracker.hasCompanionOwnedSession())
+
+        // Once companion externally confirms session s2, a late NACK must NOT roll it back
+        val s2 = tracker.beginHold(companionOwned = true)!!
+        assertTrue(tracker.applyExternalState("recording", incomingSessionId = s2))
+        assertTrue(tracker.hasExternalConfirmationFor(s2))
+        assertFalse(tracker.rollbackUnacknowledgedStart(s2))
+        assertEquals(DictationState.Recording, tracker.state)
+        assertTrue(tracker.hasActiveHold())
+    }
 }

@@ -92,7 +92,7 @@ Supported commands: `show`, `hide`, `toggle`, `collapse`, `expand`, `mode_hold`,
 
 ## Companion OpenLess Android Bridge (~30 lines)
 
-To connect OpenLess Android (`com.openless.app`) to OpenLess Dock without coupling UI layers, register a lightweight `BroadcastReceiver` in OpenLess Android listening to the 5 `com.openless.app.action.DOCK_*` actions above and forwarding them to `OpenLessRuntimeService`, while emitting `com.openless.dock.action.OPENLESS_STATE_CHANGED` whenever dictation transitions between `idle`, `recording`, and `processing`.
+To connect OpenLess Android (`com.openless.app`) to OpenLess Dock without coupling UI layers, register a lightweight `BroadcastReceiver` in OpenLess Android listening to the 5 `com.openless.app.action.DOCK_*` ordered broadcasts (setting `resultCode = Activity.RESULT_OK` to acknowledge delivery) and forwarding them to `OpenLessRuntimeService`, while emitting `com.openless.dock.action.OPENLESS_STATE_CHANGED` whenever dictation transitions between `idle`, `recording`, and `processing`.
 
 ## License
 
