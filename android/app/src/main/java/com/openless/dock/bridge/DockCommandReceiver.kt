@@ -272,7 +272,10 @@ class DockCommandReceiver : BroadcastReceiver() {
             )
             @Suppress("DEPRECATION")
             val baseProtection = info.protectionLevel and android.content.pm.PermissionInfo.PROTECTION_MASK_BASE
-            info.packageName == context.packageName &&
+            val trustedOwner = info.packageName == context.packageName ||
+                (info.packageName == OpenLessAndroidBridge.OPENLESS_PACKAGE &&
+                    OpenLessAndroidBridge.isVerifiedCompanionInstalled(context))
+            trustedOwner &&
                 baseProtection == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE
         }.getOrDefault(false)
 
