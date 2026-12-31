@@ -26,6 +26,7 @@ class DockConfigTest {
         assertEquals(90, cfg.opacity)
         assertEquals("right", cfg.anchorEdge)
         assertEquals(42, cfg.buttonDip())
+        assertFalse(cfg.suppressSoftKeyboard)
     }
 
     @Test
@@ -50,6 +51,7 @@ class DockConfigTest {
             idleDimEnabled = true,
             idleOpacity = 35,
             idleSeconds = 6,
+            suppressSoftKeyboard = true,
             collapsed = true,
             hasCustomPosition = true,
             x = 120,

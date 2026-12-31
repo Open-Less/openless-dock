@@ -86,6 +86,12 @@ def check_a11y_safety() -> None:
     assert m_exec is not None and "activePolishOpId.get() != opId" in m_exec.group(1), (
         "Queued polish tasks must check cancellation before transmitting text over HTTPS"
     )
+    assert "override fun onUnbind(" in a11y_src and "restoreSoftKeyboardIfOwned()" in a11y_src, (
+        "DockAccessibilityService must restore SHOW_MODE_AUTO on unbind/destroy when soft-keyboard suppression was active"
+    )
+    assert "SHOW_MODE_AUTO" in a11y_src and "SoftKeyboardPolicy.shouldSuppressSoftKeyboard" in a11y_src, (
+        "Soft-keyboard suppression must be governed by SoftKeyboardPolicy and restore SHOW_MODE_AUTO cleanly"
+    )
 
     ds_src = read(JAVA / "data" / "DeepSeekPolishClient.kt")
     assert "validateEndpoint" in ds_src and "api.deepseek.com" in ds_src, (

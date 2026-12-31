@@ -1,6 +1,6 @@
 --- a/android/app/src/main/java/com/openless/dock/platform/DockOverlayService.kt
 +++ b/android/app/src/main/java/com/openless/dock/platform/DockOverlayService.kt
-@@ -1093,12 +1093,8 @@
+@@ -1100,12 +1100,8 @@
  
                      // Flush any pending deferred hold STOP before handling a new touch so rapid
                      // follow-up taps (e.g. Backspace) never discard a scheduled companion STOP.

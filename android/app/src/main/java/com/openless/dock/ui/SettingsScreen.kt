@@ -403,6 +403,13 @@ private fun SettingsTabContent(
 
             CardDivider()
             ToggleRow(
+                title = tr("lbl.suppressIme"),
+                subtitle = if (permissions.accessibilityEnabled) tr("hint.suppressIme") else tr("hint.suppressImeNoA11y"),
+                checked = config.suppressSoftKeyboard,
+                onCheckedChange = { v -> onUpdateConfig { it.copy(suppressSoftKeyboard = v) } },
+            )
+            CardDivider()
+            ToggleRow(
                 title = tr("lbl.edgeSnap"),
                 subtitle = tr("hint.edgeSnap"),
                 checked = config.edgeSnap,

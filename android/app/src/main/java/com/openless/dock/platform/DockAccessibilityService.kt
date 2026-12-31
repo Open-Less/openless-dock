@@ -1,12 +1,14 @@
 package com.openless.dock.platform
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -15,10 +17,12 @@ import com.openless.dock.BuildConfig
 import com.openless.dock.bridge.CompanionLinkMode
 import com.openless.dock.bridge.OfficialInteropStateParser
 import com.openless.dock.bridge.OpenLessAndroidBridge
+import com.openless.dock.data.ConfigStore
 import com.openless.dock.data.DeepSeekPolishClient
 import com.openless.dock.model.DictationState
 import com.openless.dock.model.PolishApplyGuard
 import com.openless.dock.model.RuntimePolishPolicy
+import com.openless.dock.model.SoftKeyboardPolicy
 import com.openless.dock.model.TextEditLogic
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -126,6 +130,7 @@ class DockAccessibilityService : AccessibilityService() {
     private var lastEditorIdentity: String? = null
     private var pendingSelectionRunnable: Runnable? = null
     private var pendingLogicalCursor: PendingLogicalCursor? = null
+    private var weSuppressedSoftKeyboard: Boolean = false
     private val debouncedRefreshRunnable = Runnable { refreshFocusState() }
 
     override fun onServiceConnected() {
@@ -133,6 +138,7 @@ class DockAccessibilityService : AccessibilityService() {
         activeInstance = this
         _isRunning.value = true
         refreshFocusState()
+        syncSoftKeyboardState()
         DockOverlayService.requestRefresh(this)
         Log.i(TAG, "DockAccessibilityService connected")
     }
@@ -170,10 +176,16 @@ class DockAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        // Nothing to interrupt
+        restoreSoftKeyboardIfOwned()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        restoreSoftKeyboardIfOwned()
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        restoreSoftKeyboardIfOwned()
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -210,7 +222,43 @@ class DockAccessibilityService : AccessibilityService() {
             Log.i(TAG, "A11Y_FOCUS editable=$hasFocus")
             DockOverlayService.requestRefresh(this)
         }
+        syncSoftKeyboardState()
         syncOfficialOpenLessImeStateIfVisible()
+    }
+
+    fun syncSoftKeyboardState() {
+        val cfg = ConfigStore.current(this)
+        val shouldSuppress = SoftKeyboardPolicy.shouldSuppressSoftKeyboard(
+            config = cfg,
+            overlayServiceActive = DockOverlayService.isServiceActive,
+            overlayPermissionGranted = Settings.canDrawOverlays(this),
+        )
+        applySoftKeyboardSuppression(shouldSuppress)
+    }
+
+    private fun applySoftKeyboardSuppression(shouldSuppress: Boolean) {
+        val controller = runCatching { softKeyboardController }.getOrNull() ?: return
+        if (shouldSuppress) {
+            val currentMode = runCatching { controller.showMode }.getOrDefault(SHOW_MODE_AUTO)
+            if (currentMode != SHOW_MODE_HIDDEN) {
+                val ok = runCatching { controller.setShowMode(SHOW_MODE_HIDDEN) }.getOrDefault(false)
+                if (ok) {
+                    weSuppressedSoftKeyboard = true
+                    Log.i(TAG, "SOFT_KEYBOARD_MODE mode=HIDDEN")
+                }
+            } else {
+                weSuppressedSoftKeyboard = true
+            }
+        } else if (weSuppressedSoftKeyboard) {
+            restoreSoftKeyboardIfOwned()
+        }
+    }
+
+    private fun restoreSoftKeyboardIfOwned() {
+        if (!weSuppressedSoftKeyboard) return
+        val ok = runCatching { softKeyboardController.setShowMode(SHOW_MODE_AUTO) }.getOrDefault(false)
+        weSuppressedSoftKeyboard = false
+        Log.i(TAG, "SOFT_KEYBOARD_MODE mode=AUTO ok=$ok")
     }
 
     private fun syncOfficialOpenLessImeStateIfVisible() {
@@ -698,6 +746,11 @@ class DockAccessibilityService : AccessibilityService() {
 
         fun forceRefreshFocus() {
             activeInstance?.refreshFocusState()
+        }
+
+        fun syncSoftKeyboardPolicy() {
+            val instance = activeInstance ?: return
+            instance.mainHandler.post { instance.syncSoftKeyboardState() }
         }
     }
 }

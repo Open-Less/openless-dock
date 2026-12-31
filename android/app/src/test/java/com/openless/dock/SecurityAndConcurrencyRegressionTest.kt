@@ -12,6 +12,7 @@ import com.openless.dock.model.DockConfig
 import com.openless.dock.model.DockGeometry
 import com.openless.dock.model.PolishApplyGuard
 import com.openless.dock.model.RuntimePolishPolicy
+import com.openless.dock.model.SoftKeyboardPolicy
 import com.openless.dock.platform.PendingLogicalCursor
 import com.openless.dock.platform.VerifiedUndoStack
 import org.junit.Assert.assertEquals
@@ -333,5 +334,40 @@ class SecurityAndConcurrencyRegressionTest {
             edgeMarginPx = 21,
         )
         assertEquals(1080 - 850 - 21, xRight)
+    }
+
+    @Test
+    fun softKeyboardSuppressionOnlyActivatesWhenDockIsExpandedPermittedAndRunning() {
+        val activeOptIn = DockConfig(
+            enabled = true,
+            collapsed = false,
+            suppressSoftKeyboard = true,
+        )
+        assertTrue(
+            SoftKeyboardPolicy.shouldSuppressSoftKeyboard(
+                config = activeOptIn,
+                overlayServiceActive = true,
+                overlayPermissionGranted = true,
+            ),
+        )
+        // Must NEVER suppress by default or when collapsed, disabled, lacking buttons, stopped, or unpermitted
+        assertFalse(SoftKeyboardPolicy.shouldSuppressSoftKeyboard(activeOptIn.copy(suppressSoftKeyboard = false), true, true))
+        assertFalse(SoftKeyboardPolicy.shouldSuppressSoftKeyboard(activeOptIn.copy(collapsed = true), true, true))
+        assertFalse(SoftKeyboardPolicy.shouldSuppressSoftKeyboard(activeOptIn.copy(enabled = false), true, true))
+        assertFalse(
+            SoftKeyboardPolicy.shouldSuppressSoftKeyboard(
+                activeOptIn.copy(
+                    showVoice = false,
+                    showBackspace = false,
+                    showEnter = false,
+                    showUndo = false,
+                    showEdit = false,
+                ),
+                true,
+                true,
+            ),
+        )
+        assertFalse(SoftKeyboardPolicy.shouldSuppressSoftKeyboard(activeOptIn, overlayServiceActive = false, overlayPermissionGranted = true))
+        assertFalse(SoftKeyboardPolicy.shouldSuppressSoftKeyboard(activeOptIn, overlayServiceActive = true, overlayPermissionGranted = false))
     }
 }

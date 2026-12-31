@@ -30,6 +30,7 @@ data class DockConfig(
     val idleDimEnabled: Boolean = true,
     val idleOpacity: Int = 42,
     val idleSeconds: Int = 4,
+    val suppressSoftKeyboard: Boolean = false,
     val collapsed: Boolean = false,
     val hasCustomPosition: Boolean = false,
     val x: Int = 0,
@@ -109,6 +110,7 @@ data class DockConfig(
         obj.put("idleDimEnabled", c.idleDimEnabled)
         obj.put("idleOpacity", c.idleOpacity)
         obj.put("idleSeconds", c.idleSeconds)
+        obj.put("suppressSoftKeyboard", c.suppressSoftKeyboard)
         obj.put("collapsed", c.collapsed)
         obj.put("hasCustomPosition", c.hasCustomPosition)
         obj.put("x", c.x)
@@ -146,6 +148,7 @@ data class DockConfig(
                     idleDimEnabled = obj.optBoolean("idleDimEnabled", base.idleDimEnabled),
                     idleOpacity = obj.optInt("idleOpacity", base.idleOpacity),
                     idleSeconds = obj.optInt("idleSeconds", base.idleSeconds),
+                    suppressSoftKeyboard = obj.optBoolean("suppressSoftKeyboard", base.suppressSoftKeyboard),
                     collapsed = obj.optBoolean("collapsed", base.collapsed),
                     hasCustomPosition = obj.optBoolean("hasCustomPosition", base.hasCustomPosition),
                     x = obj.optInt("x", base.x),

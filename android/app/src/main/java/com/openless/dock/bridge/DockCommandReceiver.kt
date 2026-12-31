@@ -9,6 +9,7 @@ import android.os.Process
 import com.openless.dock.BuildConfig
 import com.openless.dock.data.ConfigStore
 import com.openless.dock.data.DeepSeekPolishClient
+import com.openless.dock.platform.DockAccessibilityService
 import com.openless.dock.platform.DockOverlayService
 
 /**
@@ -100,10 +101,22 @@ class DockCommandReceiver : BroadcastReceiver() {
                     "hide" -> {
                         ConfigStore.update(context) { it.copy(enabled = false) }
                         DockOverlayService.stop(context)
+                        DockAccessibilityService.syncSoftKeyboardPolicy()
                     }
                     "toggle" -> {
                         val next = ConfigStore.update(context) { it.copy(enabled = !it.enabled) }
                         if (next.enabled) DockOverlayService.startOrUpdate(context) else DockOverlayService.stop(context)
+                        DockAccessibilityService.syncSoftKeyboardPolicy()
+                    }
+                    "kbd_hide" -> {
+                        ConfigStore.update(context) { it.copy(suppressSoftKeyboard = true) }
+                        DockOverlayService.requestRefresh(context)
+                        DockAccessibilityService.syncSoftKeyboardPolicy()
+                    }
+                    "kbd_auto" -> {
+                        ConfigStore.update(context) { it.copy(suppressSoftKeyboard = false) }
+                        DockOverlayService.requestRefresh(context)
+                        DockAccessibilityService.syncSoftKeyboardPolicy()
                     }
                     "collapse" -> {
                         ConfigStore.update(context) { it.copy(enabled = true, collapsed = true) }

@@ -283,3 +283,22 @@ object RuntimePolishPolicy {
         return hasExplicitSelection
     }
 }
+
+/**
+ * Non-trapping soft-keyboard suppression policy for Android AccessibilityService.SoftKeyboardController.
+ * Suppresses the typing keyboard ONLY while the user opted in AND the dock is actively running,
+ * permitted, enabled, has action buttons, and is expanded (not collapsed to the edge ear).
+ */
+object SoftKeyboardPolicy {
+    fun shouldSuppressSoftKeyboard(
+        config: DockConfig,
+        overlayServiceActive: Boolean,
+        overlayPermissionGranted: Boolean,
+    ): Boolean =
+        config.suppressSoftKeyboard &&
+            config.enabled &&
+            !config.collapsed &&
+            config.hasAnyActionButton() &&
+            overlayServiceActive &&
+            overlayPermissionGranted
+}

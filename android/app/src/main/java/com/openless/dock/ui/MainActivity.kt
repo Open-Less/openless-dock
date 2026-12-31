@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
                         } else if (!next.enabled) {
                             DockOverlayService.stop(this)
                         }
+                        DockAccessibilityService.syncSoftKeyboardPolicy()
                     },
                     onGrantOverlay = { PermissionMonitor.openOverlayPermissionSettings(this) },
                     onGrantAccessibility = { PermissionMonitor.openAccessibilitySettings(this) },
@@ -120,6 +121,7 @@ class MainActivity : ComponentActivity() {
         } else if (!cfg.enabled) {
             DockOverlayService.stop(this)
         }
+        DockAccessibilityService.syncSoftKeyboardPolicy()
     }
 
     private fun requestNotificationPermissionIfNeeded() {

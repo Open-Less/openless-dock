@@ -109,6 +109,7 @@ class DockOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceActive = true
         windowManager = getSystemService(WindowManager::class.java)
         currentConfig = ConfigStore.load(this)
         currentDictation = OpenLessAndroidBridge.dictationState.value
@@ -116,6 +117,7 @@ class DockOverlayService : Service() {
 
         ensureNotificationChannel()
         startForegroundSafe()
+        DockAccessibilityService.syncSoftKeyboardPolicy()
 
         serviceScope.launch {
             ConfigStore.configFlow.collectLatest { cfg ->
@@ -152,6 +154,8 @@ class DockOverlayService : Service() {
         currentConfig = ConfigStore.current(this)
         when (intent?.action) {
             ACTION_STOP -> {
+                isServiceActive = false
+                DockAccessibilityService.syncSoftKeyboardPolicy()
                 detachOverlay()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -180,6 +184,8 @@ class DockOverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        isServiceActive = false
+        DockAccessibilityService.syncSoftKeyboardPolicy()
         // Flush or cancel any owned hold/deferred-stop BEFORE clearing handler callbacks so
         // companion recording is never abandoned during overlay teardown.
         if (pendingDeferredHoldStop) {
@@ -293,6 +299,7 @@ class DockOverlayService : Service() {
     }
 
     private fun rebuildAndSyncOverlay(animateSnap: Boolean) {
+        DockAccessibilityService.syncSoftKeyboardPolicy()
         if (!Settings.canDrawOverlays(this)) {
             detachOverlay()
             return
@@ -1231,6 +1238,10 @@ class DockOverlayService : Service() {
         private const val TAG = "OpenLessDock"
         private const val CHANNEL_ID = "openless_dock_channel"
         private const val NOTIFICATION_ID = 1743
+
+        @Volatile
+        var isServiceActive: Boolean = false
+            private set
 
         private const val ACTION_START_OR_UPDATE = "com.openless.dock.service.START_OR_UPDATE"
         private const val ACTION_REFRESH = "com.openless.dock.service.REFRESH"
