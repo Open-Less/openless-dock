@@ -560,9 +560,10 @@ class DockOverlayService : Service() {
                 if (cancelRes == OfficialVoiceTriggerResult.TriggeredIme) {
                     activeInteropHold = false
                     OpenLessAndroidBridge.onOfficialInteropStateHint(this, DictationState.Idle)
-                } else if (activeInteropHold) {
-                    // Overlay-bubble-only hold has no dedicated IME cancel node; stop the active
-                    // recording safely (never clicking when already Idle) and retain ownership on failure.
+                } else if (activeInteropHold || OpenLessAndroidBridge.dictationState.value == DictationState.Recording) {
+                    // Overlay-bubble recording (hold or tap-toggle) has no dedicated IME cancel node;
+                    // stop the active recording safely (never clicking when already Idle) and retain
+                    // ownership if stop fails.
                     when (DockAccessibilityService.stopOfficialOpenLessVoice()) {
                         OfficialVoiceTriggerResult.TriggeredOverlay,
                         OfficialVoiceTriggerResult.TriggeredIme,
@@ -574,7 +575,7 @@ class DockOverlayService : Service() {
                         OfficialVoiceTriggerResult.OpenLessUiNotActive,
                         OfficialVoiceTriggerResult.AccessibilityNotRunning,
                         -> {
-                            Log.w(TAG, "OFFICIAL_INTEROP_CANCEL failed; keeping activeInteropHold=true")
+                            Log.w(TAG, "OFFICIAL_INTEROP_CANCEL failed; keeping active recording state intact")
                         }
                     }
                 }

@@ -76,6 +76,9 @@ def check_bridge_security() -> None:
     assert m_stop_hold is not None and "activeHoldSessionIdOrNull()" in m_stop_hold.group(0) and "tracker.endHold()" in m_stop_hold.group(0), (
         "stopDictationForHold must retain hold ownership if STOP broadcast dispatch fails"
     )
+    assert "isActiveHoldCompanionOwned()" in m_stop_hold.group(0) and "if (!verified)" in m_stop_hold.group(0), (
+        "stopDictationForHold must retain companion-owned hold when verification fails transiently"
+    )
     assert m_stop_hold.group(0).index("dispatchBridgeBroadcast") < m_stop_hold.group(0).index("tracker.endHold()"), (
         "stopDictationForHold must dispatch STOP before clearing hold ownership"
     )
@@ -165,8 +168,8 @@ def check_overlay_lifecycle() -> None:
         "stopVoiceHoldAcrossModes must call stopOfficialOpenLessVoice() instead of unconditional triggerOfficialOpenLessVoice()"
     )
     m_cancel_modes = re.search(r"private fun cancelVoiceAcrossModes\(\).*?\n    \}", overlay_src, re.S)
-    assert m_cancel_modes is not None and "else if (activeInteropHold)" in m_cancel_modes.group(0), (
-        "cancelVoiceAcrossModes must retain/handle activeInteropHold ownership cleanly instead of dropping it unconditionally"
+    assert m_cancel_modes is not None and "else if (activeInteropHold || OpenLessAndroidBridge.dictationState.value == DictationState.Recording)" in m_cancel_modes.group(0), (
+        "cancelVoiceAcrossModes must handle both hold-started and toggle-started OfficialInterop bubble recordings when IME cancel is absent"
     )
 
 

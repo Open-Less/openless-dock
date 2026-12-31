@@ -95,6 +95,9 @@ class DictationSessionTracker {
     private var activeHoldSessionId: Long = 0L
 
     @Volatile
+    private var activeHoldCompanionOwned: Boolean = false
+
+    @Volatile
     private var sessionPhaseRank: Int = 0 // 0=init, 1=recording, 2=processing, 3=idle/done
 
     @Volatile
@@ -109,12 +112,13 @@ class DictationSessionTracker {
         return id
     }
 
-    fun beginHold(): Long? {
+    fun beginHold(companionOwned: Boolean = false): Long? {
         if (activeHoldSessionId != 0L) return null
         val id = allocateLocalSessionId()
         latestLocalSessionId = id
         ownerIsLocal = true
         activeHoldSessionId = id
+        activeHoldCompanionOwned = companionOwned
         sessionPhaseRank = 1
         state = DictationState.Recording
         return id
@@ -122,10 +126,13 @@ class DictationSessionTracker {
 
     fun activeHoldSessionIdOrNull(): Long? = activeHoldSessionId.takeIf { it != 0L }
 
+    fun isActiveHoldCompanionOwned(): Boolean = activeHoldSessionId != 0L && activeHoldCompanionOwned
+
     fun endHold(): Long? {
         val id = activeHoldSessionId
         if (id == 0L) return null
         activeHoldSessionId = 0L
+        activeHoldCompanionOwned = false
         // If the companion already confirmed terminal Idle for this exact session, retain Idle.
         if (ownerIsLocal && latestLocalSessionId == id && sessionPhaseRank >= 3) {
             state = DictationState.Idle
@@ -157,6 +164,7 @@ class DictationSessionTracker {
 
     fun commitCancel(sessionId: Long) {
         activeHoldSessionId = 0L
+        activeHoldCompanionOwned = false
         latestLocalSessionId = maxOf(latestLocalSessionId, sessionId)
         ownerIsLocal = true
         sessionPhaseRank = 3
@@ -249,6 +257,7 @@ class DictationSessionTracker {
     fun forceState(next: DictationState) {
         if (next == DictationState.Idle) {
             activeHoldSessionId = 0L
+            activeHoldCompanionOwned = false
             sessionPhaseRank = 3
         } else {
             sessionPhaseRank = phaseRankOf(next)
@@ -372,7 +381,7 @@ object OpenLessAndroidBridge {
 
     fun startDictationForHold(context: Context): Boolean {
         val verified = isVerifiedCompanionInstalled(context)
-        val sessionId = synchronized(lock) { tracker.beginHold() } ?: return verified
+        val sessionId = synchronized(lock) { tracker.beginHold(companionOwned = verified) } ?: return verified
         if (verified) {
             val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_START, sessionId)
             if (!sent) {
@@ -387,11 +396,23 @@ object OpenLessAndroidBridge {
 
     fun stopDictationForHold(context: Context): Boolean {
         val verified = isVerifiedCompanionInstalled(context)
-        val sessionId = synchronized(lock) { tracker.activeHoldSessionIdOrNull() } ?: return verified
-        if (verified) {
+        val (sessionId, companionOwned) = synchronized(lock) {
+            val id = tracker.activeHoldSessionIdOrNull() ?: return verified
+            id to tracker.isActiveHoldCompanionOwned()
+        }
+        if (companionOwned) {
+            if (!verified) {
+                // Companion verification failed while a companion hold is live — keep hold ownership
+                // intact so a retry or teardown can still stop the companion once available.
+                return false
+            }
             val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_STOP, sessionId)
             if (!sent) {
-                // Keep activeHoldSessionId intact so retries or teardown can still stop the companion.
+                return false
+            }
+        } else if (verified) {
+            val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_STOP, sessionId)
+            if (!sent) {
                 return false
             }
         }
@@ -402,7 +423,12 @@ object OpenLessAndroidBridge {
 
     fun cancelActiveSession(context: Context): Boolean {
         val verified = isVerifiedCompanionInstalled(context)
-        val sessionId = synchronized(lock) { tracker.nextCancelSessionId() }
+        val (sessionId, companionOwned) = synchronized(lock) {
+            tracker.nextCancelSessionId() to tracker.isActiveHoldCompanionOwned()
+        }
+        if (companionOwned && !verified) {
+            return false
+        }
         if (verified) {
             val sent = dispatchBridgeBroadcast(context, ACTION_DOCK_CANCEL, sessionId)
             if (!sent) {

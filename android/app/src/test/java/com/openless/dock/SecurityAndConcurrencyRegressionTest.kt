@@ -402,13 +402,15 @@ class SecurityAndConcurrencyRegressionTest {
         assertTrue(tracker.applyExternalState("idle", incomingSessionId = toggleBId))
         assertEquals(DictationState.Idle, tracker.state)
 
-        // Peeking activeHoldSessionIdOrNull does not drop ownership before STOP dispatch succeeds
-        val holdC = tracker.beginHold()
+        // Peeking activeHoldSessionIdOrNull & companion-ownership flag does not drop ownership before STOP succeeds
+        val holdC = tracker.beginHold(companionOwned = true)
         assertNotNull(holdC)
         assertEquals(holdC, tracker.activeHoldSessionIdOrNull())
+        assertTrue(tracker.isActiveHoldCompanionOwned())
         assertTrue(tracker.hasActiveHold())
         assertEquals(holdC, tracker.endHold())
         assertNull(tracker.activeHoldSessionIdOrNull())
+        assertFalse(tracker.isActiveHoldCompanionOwned())
         assertFalse(tracker.hasActiveHold())
     }
 
