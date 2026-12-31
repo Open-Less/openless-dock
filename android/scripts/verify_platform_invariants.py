@@ -82,6 +82,12 @@ def check_bridge_security() -> None:
     assert "if (ownerIsLocal && latestLocalSessionId > 0L && state != DictationState.Idle)" in bridge_src, (
         "Unversioned broadcasts must never advance or terminate an active locally-versioned session"
     )
+    assert "if (!ownerIsLocal && latestExternalSessionId > 0L && state != DictationState.Idle)" in bridge_src, (
+        "Unversioned broadcasts must never advance or terminate an active externally-versioned session"
+    )
+    assert "fun currentActiveSessionId(): Long" in bridge_src and "activeSessionId = tracker.currentActiveSessionId()" in bridge_src, (
+        "Stopping or cancelling an active recording must target currentActiveSessionId() across both local and external sessions"
+    )
     assert "hasRegisteredBridgeReceiver" in bridge_src and "queryBroadcastReceivers" in bridge_src and "checkPermission(PERMISSION_DOCK_BRIDGE, OPENLESS_PACKAGE) != PackageManager.PERMISSION_GRANTED" in bridge_src, (
         "SignedBridge verification and dispatch must confirm BOTH DOCK_BRIDGE permission grant and an enabled receiver in com.openless.app"
     )

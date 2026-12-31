@@ -474,4 +474,28 @@ class SecurityAndConcurrencyRegressionTest {
         assertFalse(recovery.hasPending())
         assertEquals(0L, recovery.targetSessionId)
     }
+
+    @Test
+    fun externalVersionedSessionRejectsUnversionedTerminationAndTargetsExactIdOnStop() {
+        val tracker = DictationSessionTracker()
+        assertTrue(tracker.applyExternalState("recording", incomingSessionId = 42L))
+        assertEquals(42L, tracker.currentActiveSessionId())
+        assertEquals(DictationState.Recording, tracker.state)
+
+        // Delayed unversioned (session 0) Processing/Idle must NOT terminate active external session 42
+        assertFalse(tracker.applyExternalState("processing", incomingSessionId = 0L))
+        assertFalse(tracker.applyExternalState("idle", incomingSessionId = 0L))
+        assertEquals(DictationState.Recording, tracker.state)
+
+        // Stopping must match exact external session 42 and reject stale/zero IDs
+        assertFalse(tracker.markCompanionToggleStopped(0L))
+        assertFalse(tracker.markCompanionToggleStopped(1L))
+        assertEquals(DictationState.Recording, tracker.state)
+        assertTrue(tracker.markCompanionToggleStopped(42L))
+        assertEquals(DictationState.Processing, tracker.state)
+
+        // Exact external Idle(42) completes cleanly
+        assertTrue(tracker.applyExternalState("idle", incomingSessionId = 42L))
+        assertEquals(DictationState.Idle, tracker.state)
+    }
 }

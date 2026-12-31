@@ -206,6 +206,10 @@ class DictationSessionTracker {
 
     fun currentLocalSessionId(): Long = latestLocalSessionId
 
+    fun currentActiveSessionId(): Long =
+        activeHoldSessionId.takeIf { it != 0L }
+            ?: if (ownerIsLocal) latestLocalSessionId else latestExternalSessionId
+
     fun isLocallyOwned(): Boolean = ownerIsLocal
 
     private fun allocateLocalSessionId(): Long {
@@ -269,7 +273,7 @@ class DictationSessionTracker {
     }
 
     fun markCompanionToggleStopped(sessionId: Long): Boolean {
-        if (!ownerIsLocal || latestLocalSessionId != sessionId || state != DictationState.Recording) {
+        if (currentActiveSessionId() != sessionId || state != DictationState.Recording) {
             return false
         }
         if (sessionPhaseRank < 2) {
@@ -285,8 +289,11 @@ class DictationSessionTracker {
         activeHoldSessionId = 0L
         activeHoldCompanionOwned = false
         activeCompanionSessionOwned = false
-        latestLocalSessionId = maxOf(latestLocalSessionId, sessionId)
-        ownerIsLocal = true
+        if (ownerIsLocal) {
+            latestLocalSessionId = maxOf(latestLocalSessionId, sessionId)
+        } else {
+            latestExternalSessionId = maxOf(latestExternalSessionId, sessionId)
+        }
         sessionPhaseRank = 3
         state = DictationState.Idle
     }
@@ -329,12 +336,15 @@ class DictationSessionTracker {
 
         // Unversioned broadcast (sessionId == 0): advance current active session monotonically only;
         // never reopen a completed/idle session and never allow a stale unversioned Processing or
-        // Idle update to prematurely terminate a locally-versioned active session.
+        // Idle update to prematurely terminate any active versioned (local or external) session.
         if (incomingSessionId == 0L) {
             if (state == DictationState.Idle && parsed != DictationState.Idle) {
                 return false
             }
             if (ownerIsLocal && latestLocalSessionId > 0L && state != DictationState.Idle) {
+                return false
+            }
+            if (!ownerIsLocal && latestExternalSessionId > 0L && state != DictationState.Idle) {
                 return false
             }
             if (incomingRank < sessionPhaseRank) {
@@ -519,20 +529,19 @@ object OpenLessAndroidBridge {
             flushPendingRecovery(appCtx)
             return false
         }
-        val (prevState, companionOwned, hasHold, localId, isLocal) = synchronized(lock) {
+        val (prevState, companionOwned, hasHold, activeId) = synchronized(lock) {
             ToggleSnapshot(
                 state = tracker.state,
-                companionOwned = tracker.hasCompanionOwnedSession(),
+                companionOwned = tracker.hasCompanionOwnedSession() || (!tracker.isLocallyOwned() && tracker.state != DictationState.Idle),
                 hasHold = tracker.hasActiveHold(),
-                localSessionId = tracker.currentLocalSessionId(),
-                isLocal = tracker.isLocallyOwned(),
+                activeSessionId = tracker.currentActiveSessionId(),
             )
         }
         if (hasHold) {
             return stopDictationForHold(appCtx)
         }
         if (prevState == DictationState.Recording && (companionOwned || verified)) {
-            val targetId = if (isLocal && localId > 0L) localId else synchronized(lock) { tracker.currentLocalSessionId() }
+            val targetId = activeId
             if (!verified) {
                 armAndScheduleRecovery(appCtx, PendingCompanionAction.STOP_HOLD, targetId)
                 return false
@@ -550,9 +559,7 @@ object OpenLessAndroidBridge {
             synchronized(lock) {
                 recoveryTracker.clearOnConfirmedSuccess()
                 cancelRecoveryTimerLocked()
-                if (!tracker.markCompanionToggleStopped(targetId)) {
-                    tracker.toggle(companionOwned = true)
-                }
+                tracker.markCompanionToggleStopped(targetId)
             }
             _dictationState.value = tracker.state
             return true
@@ -578,8 +585,7 @@ object OpenLessAndroidBridge {
         val state: DictationState,
         val companionOwned: Boolean,
         val hasHold: Boolean,
-        val localSessionId: Long,
-        val isLocal: Boolean,
+        val activeSessionId: Long,
     )
 
     fun startDictationForHold(context: Context): Boolean {
@@ -652,8 +658,7 @@ object OpenLessAndroidBridge {
         val appCtx = context.applicationContext
         val verified = isVerifiedCompanionInstalled(appCtx)
         val stillActive = synchronized(lock) {
-            tracker.isLocallyOwned() &&
-                tracker.currentLocalSessionId() == targetSessionId &&
+            tracker.currentActiveSessionId() == targetSessionId &&
                 tracker.state == DictationState.Recording
         }
         if (!stillActive) {
@@ -690,24 +695,24 @@ object OpenLessAndroidBridge {
         val appCtx = context.applicationContext
         val verified = isVerifiedCompanionInstalled(appCtx)
         val (sessionId, companionOwned, alreadySuperseded) = synchronized(lock) {
+            val activeCompanion = tracker.hasCompanionOwnedSession() ||
+                (!tracker.isLocallyOwned() && tracker.state != DictationState.Idle)
             if (retryTargetSessionId != null && retryTargetSessionId > 0L) {
-                // Deferred retry MUST only cancel the exact local session it was armed for;
-                // never allocate a higher ID or cancel a newer external/local session.
-                val stillSameSession = tracker.isLocallyOwned() &&
-                    tracker.currentLocalSessionId() == retryTargetSessionId &&
+                // Deferred retry MUST only cancel the exact active session (local or external)
+                // it was armed for; never allocate a higher ID or cancel a newer session.
+                val stillSameSession = tracker.currentActiveSessionId() == retryTargetSessionId &&
                     tracker.state != DictationState.Idle
                 if (!stillSameSession) {
                     recoveryTracker.clearOnConfirmedSuccess()
                     cancelRecoveryTimerLocked()
                     Triple(retryTargetSessionId, false, true)
                 } else {
-                    Triple(retryTargetSessionId, tracker.hasCompanionOwnedSession(), false)
+                    Triple(retryTargetSessionId, activeCompanion, false)
                 }
             } else {
-                val boundId = tracker.activeHoldSessionIdOrNull()
-                    ?: tracker.currentLocalSessionId().takeIf { it > 0L && tracker.isLocallyOwned() }
+                val boundId = tracker.currentActiveSessionId().takeIf { it > 0L }
                     ?: tracker.nextCancelSessionId()
-                Triple(boundId, tracker.hasCompanionOwnedSession(), false)
+                Triple(boundId, activeCompanion, false)
             }
         }
         if (alreadySuperseded) {
@@ -741,12 +746,12 @@ object OpenLessAndroidBridge {
         val appCtx = context.applicationContext
         val (actionToRun, targetId) = synchronized(lock) {
             recoveryAppContext = appCtx
-            val boundSessionId = tracker.activeHoldSessionIdOrNull()
-                ?: recoveryTracker.targetSessionId.takeIf { it > 0L }
-                ?: tracker.currentLocalSessionId().takeIf { it > 0L && tracker.isLocallyOwned() }
-                ?: 0L
+            val boundSessionId = recoveryTracker.targetSessionId.takeIf { it > 0L }
+                ?: tracker.currentActiveSessionId()
             if (hadPendingDeferredStop || recoveryTracker.pendingAction == PendingCompanionAction.STOP_HOLD) {
-                if (tracker.hasActiveHold() || (tracker.hasCompanionOwnedSession() && tracker.state == DictationState.Recording)) {
+                if (tracker.hasActiveHold() ||
+                    ((tracker.hasCompanionOwnedSession() || !tracker.isLocallyOwned()) && tracker.state == DictationState.Recording)
+                ) {
                     recoveryTracker.arm(PendingCompanionAction.STOP_HOLD, boundSessionId)
                     recoveryTracker.resetAutoRetryBudget()
                 }
@@ -766,13 +771,13 @@ object OpenLessAndroidBridge {
                 } else {
                     stopCompanionToggleSession(appCtx, targetId)
                 }
-                if (!ok && (hasActiveHold() || hasCompanionOwnedSession())) {
+                if (!ok && (hasActiveHold() || hasCompanionOwnedSession() || hasPendingRecovery())) {
                     armAndScheduleRecovery(appCtx, PendingCompanionAction.STOP_HOLD, targetId, resetBudget = false)
                 }
             }
             PendingCompanionAction.CANCEL_SESSION -> {
                 val ok = cancelActiveSession(appCtx, retryTargetSessionId = targetId)
-                if (!ok && (hasActiveHold() || hasCompanionOwnedSession())) {
+                if (!ok && (hasActiveHold() || hasCompanionOwnedSession() || hasPendingRecovery())) {
                     armAndScheduleRecovery(appCtx, PendingCompanionAction.CANCEL_SESSION, targetId, resetBudget = false)
                 }
             }
@@ -800,7 +805,7 @@ object OpenLessAndroidBridge {
             PendingCompanionAction.STOP_HOLD -> {
                 if (hasActiveHold()) {
                     stopDictationForHold(appCtx, retryTargetSessionId = targetId)
-                } else if (targetId > 0L && hasCompanionOwnedSession()) {
+                } else if (targetId > 0L) {
                     stopCompanionToggleSession(appCtx, targetId)
                 } else {
                     synchronized(lock) {
